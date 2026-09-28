@@ -109,18 +109,29 @@ class MhAlarmsBinarySensor(MhEntity, BinarySensorEntity):
     def unique_id(self) -> str:
         return f"{super().unique_id}alarms"
 
+    def _active(self) -> list:
+        """Alarm objects that are triggered now.
+
+        The list holds every alarm object set up on the controller (leak,
+        fire, security...); each one has its own "alarm" flag (API PDF), so
+        a configured but quiet leak sensor is not an alarm.
+        """
+        alarms = self.coordinator.data.get("alarms") or []
+        return [a for a in alarms if not isinstance(a, dict) or a.get("alarm")]
+
     @property
     def is_on(self) -> bool | None:
-        alarms = self.coordinator.data.get("alarms", [])
-        return len(alarms) > 0
+        return bool(self._active())
 
     @property
     def extra_state_attributes(self):
-        alarms = self.coordinator.data.get("alarms", [])
+        alarms = self.coordinator.data.get("alarms") or []
+        active = self._active()
         return {
             "alarms": alarms,
             "alarms_count": len(alarms),
-            "has_alarms": len(alarms) > 0,
+            "active_count": len(active),
+            "has_alarms": bool(active),
         }
 
 

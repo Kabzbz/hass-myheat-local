@@ -16,6 +16,7 @@ Also shown by the controller's web UI: 0x0040 warning on display,
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import timedelta
 import logging
 import time
@@ -28,6 +29,7 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
+    SensorEntity,
     SensorStateClass,
 )
 from homeassistant.const import UnitOfTime, UnitOfVolume
@@ -69,6 +71,9 @@ _LOGGER = logging.getLogger(__package__)
 # Integrate on-time only between samples that are at most this many poll
 # intervals apart; a longer gap (controller not answering) is not counted.
 MAX_GAP_INTERVALS = 3
+
+# "Розжигов за час" counts ignitions within this sliding window
+CYCLING_WINDOW_SECONDS = 3600
 
 # per-step deltas of a sample; zero in a sample repeated after a miss
 _DELTA_KEYS = (
@@ -156,6 +161,10 @@ class MhBurnerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._prev_state: dict[str, bool] | None = None
         self._seq = 0
         self._misses = 0  # failed polls in a row
+        # ignitions within the last hour (monotonic times), for short cycling
+        self._ignitions_at: deque[float] = deque()
+        self._first_at: float | None = None  # first answer: how much history we have
+        self._last_ignition: str | None = None
         # pump overrun: flame out while the pump keeps running
         self._overrun_start: float | None = None
         self._overrun_after = ""
@@ -293,6 +302,7 @@ class MhBurnerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         started = [int(self._prev is not None and c and not p)
                    for p, c in zip(self._prev or (False,) * 3, cur)]
         self._track_overrun(state, now, step_ok)
+        ignitions_hour, window = self._track_cycling(now, bool(started[0]))
 
         gas = [0.0, 0.0, 0.0]
         gas_rate = modulation = None
@@ -318,7 +328,25 @@ class MhBurnerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "ignitions": started[0],
             "dhw_starts": started[2],
             "last_overrun": self._last_overrun,
+            "ignitions_hour": ignitions_hour,
+            "cycling_window": window,
+            "last_ignition": self._last_ignition,
         }
+
+    def _track_cycling(self, now: float, ignited: bool) -> tuple[int, float]:
+        """(ignitions within the last hour, seconds of history it covers).
+
+        After an HA restart the history is shorter than an hour, so the count
+        is not comparable with a full hour yet; the window says how much.
+        """
+        if self._first_at is None:
+            self._first_at = now
+        if ignited:
+            self._ignitions_at.append(now)
+            self._last_ignition = dt_util.now().isoformat(timespec="seconds")
+        while self._ignitions_at and now - self._ignitions_at[0] > CYCLING_WINDOW_SECONDS:
+            self._ignitions_at.popleft()
+        return len(self._ignitions_at), min(now - self._first_at, CYCLING_WINDOW_SECONDS)
 
 
 def _burner_entities(coordinator, entry, device_key: str, classes) -> list:
@@ -338,6 +366,7 @@ def burner_counter_sensors(coordinator, entry, device_key: str) -> list:
         MhBurnerIgnitionsSensor,
         MhDhwStartsSensor,
         MhPumpOverrunSensor,
+        MhIgnitionsPerHourSensor,
     ]
     if gas_configured(entry.data):
         classes += [MhGasTotalSensor, MhGasChSensor, MhGasDhwSensor]
@@ -475,6 +504,36 @@ class MhDhwStartsSensor(MhBurnerIgnitionsSensor):
     _label = "Включения ГВС"
     _attr_icon = "mdi:water-pump"
     _delta_key = "dhw_starts"
+
+
+class MhIgnitionsPerHourSensor(_MhBurnerEntity, SensorEntity):
+    """Ignitions during the last hour: short cycling ("тактование") at a glance.
+
+    A boiler that keeps re-igniting every few minutes wears out and burns
+    more gas; the total counter hides that, a per-hour rate shows it. Cycles
+    shorter than the poll interval can be missed.
+    """
+
+    _key = "ignitions_hour"
+    _label = "Розжигов за час"
+    _attr_icon = "mdi:fire-alert"
+    _attr_native_unit_of_measurement = "раз/ч"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self) -> int | None:
+        data = self.coordinator.data
+        return None if data is None else int(data.get("ignitions_hour") or 0)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        data = self.coordinator.data or {}
+        return {
+            "последний_розжиг": data.get("last_ignition"),
+            # after a restart: minutes of history so far (up to 60)
+            "за_минут": round((data.get("cycling_window") or 0) / 60),
+            "точность": f"циклы короче {self.coordinator.interval_seconds} с могут не попасть",
+        }
 
 
 class MhPumpBinarySensor(_MhBurnerEntity, BinarySensorEntity):

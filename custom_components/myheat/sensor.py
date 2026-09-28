@@ -121,7 +121,11 @@ class MhSeveritySensor(MhEntity, SensorEntity):
         return {
             "код_статуса": self.coordinator.data.get("severity", 1),
             "актуальные_данные": self.coordinator.data.get("dataActual", False),
-            "количество_тревог": len(self.coordinator.data.get("alarms", [])),
+            # triggered alarms, not every alarm object set up on the controller
+            "количество_тревог": sum(
+                1 for a in self.coordinator.data.get("alarms") or []
+                if not isinstance(a, dict) or a.get("alarm")
+            ),
         }
 
 

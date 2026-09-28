@@ -50,6 +50,11 @@ HEATER_FLAG_DHW = 0x0010
 HEATER_FLAG_LINK = 0x0020
 HEATER_FLAG_LOW_PRESSURE = 0x0400  # web UI: "Низкое давление в контуре отопления"
 
+# Alarm object (leak, fire, security...): the web UI (getSeverityDesc) shows
+# "Сработала тревога" for severity 64 with any of these "f" bits set.
+LOCAL_SEV_CRITICAL = 64
+ALARM_FLAGS_TRIGGERED = 0x01F0
+
 
 def describe_error(err: BaseException) -> str:
     """One-line description for logs: str(TimeoutError()) is empty, so the
@@ -190,14 +195,6 @@ class MhLocalApiClient:
             {"id": int(obj_id), "target": "eng", "value": float(goal)},
         )
 
-    async def async_set_heater_goal(
-        self, *, obj_id: int, goal: float | int
-    ) -> None:
-        await self._post_with_relogin(
-            "/api/setObjState",
-            {"id": int(obj_id), "target": "heater", "value": float(goal)},
-        )
-
     async def async_set_heating_mode(
         self,
         *,
@@ -335,6 +332,22 @@ def translate_local_to_cloud(
             }
         )
 
+    # alarm objects in the cloud shape: "alarm" = triggered right now
+    alarms: list[dict[str, Any]] = []
+    for a in obj.get("alarms", []) or []:
+        sev = int(a.get("sev") or 0)
+        flags = int(a.get("f") or 0)
+        alarms.append(
+            {
+                "id": a.get("i"),
+                "type": a.get("alarmType") or "",
+                "name": (a.get("n") or "").strip(),
+                "alarm": sev == LOCAL_SEV_CRITICAL and bool(flags & ALARM_FLAGS_TRIGGERED),
+                "severity": sev,
+                "severityDesc": "",
+            }
+        )
+
     severity = int(obj.get("deviceSeverity") or 0)
     inet_up = str(state.get("inet") or "0") == "1"
 
@@ -351,7 +364,7 @@ def translate_local_to_cloud(
         "heaters": heaters,
         "envs": envs,
         "engs": engs,
-        "alarms": obj.get("alarms") or [],
+        "alarms": alarms,
         "dataActual": True,
         "severity": severity,
         "severityDesc": "",

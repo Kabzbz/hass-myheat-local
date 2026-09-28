@@ -63,14 +63,15 @@ class MhEntity(CoordinatorEntity[MhDataUpdateCoordinator]):
             model=VERSION,
             manufacturer=MANUFACTURER,
             configuration_url="https://my.myheat.net",
+            # Neither API reports the firmware version. None (not just leaving
+            # it out) clears the "Severity: N" older versions stored here; the
+            # severity has its own sensor.
+            sw_version=None,
         )
 
         # Добавляем дополнительную информацию если available
         if data:
-            info.update({
-                "sw_version": f"Severity: {data.get('severity', 1)}",
-                "serial_number": f"DeviceID: {self.config_entry.data.get(CONF_DEVICE_ID)}",
-            })
+            info["serial_number"] = f"DeviceID: {self.config_entry.data.get(CONF_DEVICE_ID)}"
 
         if self._mh_identifiers != self._mh_via_device:
             if _HAS_VIA_DEVICE_ID:

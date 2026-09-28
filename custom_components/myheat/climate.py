@@ -207,13 +207,19 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
             goal = self._attr_target_temperature
             if goal is None:
                 goal = 24  # some reasonable value to turn the heater on
-        await self.coordinator.api.async_set_env_goal(obj_id=self.env_id, goal=goal)
+        # changeMode=1 writes the goal into the active mode/schedule;
+        # 0 (turning off) resets it to «Режим не выбран», as the web UI does.
+        await self.coordinator.api.async_set_env_goal(
+            obj_id=self.env_id, goal=goal, change_mode=goal is not None
+        )
         await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs) -> None:
         """Set new target temperature."""
         goal = kwargs.get("temperature", 0.0)
-        await self.coordinator.api.async_set_env_goal(obj_id=self.env_id, goal=goal)
+        await self.coordinator.api.async_set_env_goal(
+            obj_id=self.env_id, goal=goal, change_mode=True
+        )
         await self.coordinator.async_request_refresh()
 
     def _update_from_data(self) -> None:
