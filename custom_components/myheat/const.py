@@ -10,7 +10,7 @@ from homeassistant.const import Platform
 NAME = "MyHeat.net"
 DOMAIN = "myheat"
 DOMAIN_DATA = f"{DOMAIN}_data"
-VERSION = "10.06"
+VERSION = "10.07"
 
 ATTRIBUTION = "https://myheat.net"
 MANUFACTURER = "https://myheat.net"
@@ -28,6 +28,7 @@ CONF_LOCAL_PROTOCOL = "local_protocol"
 CONF_LOCAL_POLL_INTERVAL = "local_poll_interval"
 CONF_LOCAL_TIMEOUT = "local_timeout"
 CONF_BURNER_POLL_INTERVAL = "burner_poll_interval"
+CONF_CLOUD_TIMEOUT = "cloud_timeout"
 CONF_GAS_RATE = "gas_rate"  # m³/h while the burner runs; 0 = no gas estimate
 # Boiler gas flow at 0 % and 100 % modulation, m³/h (from the boiler passport).
 # When both are set, gas is counted from the modulation; 0 = not set.
@@ -44,6 +45,9 @@ DEFAULT_LOCAL_PASSWORD = "myheat"
 DEFAULT_LOCAL_PROTOCOL = "http"
 DEFAULT_LOCAL_POLL_INTERVAL = 30   # seconds; controller is slow, don't go below 15
 DEFAULT_CLOUD_POLL_INTERVAL = 30   # seconds
+# The cloud usually answers fast but sometimes hangs for 10+ s; giving up too
+# early flips the source to local, which has no modulation or weather.
+DEFAULT_CLOUD_TIMEOUT = 20         # seconds per request
 DEFAULT_LOCAL_TIMEOUT = 30         # seconds per request
 DEFAULT_BURNER_POLL_INTERVAL = 15  # seconds; fast local burner tracking
 

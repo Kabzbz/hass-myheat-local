@@ -55,6 +55,8 @@ from .const import (
     VERSION,
 )
 from .local_api import (  # noqa: F401 — flag constants re-exported for tests
+    DEVICE_FLAG_BATTERY,
+    DEVICE_FLAG_POWER_LOST,
     HEATER_FLAG_CH,
     HEATER_FLAG_DHW,
     HEATER_FLAG_FAULT,
@@ -312,9 +314,12 @@ class MhBurnerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._prev_t, self._prev, self._prev_state = now, cur, state
         self._seq += 1
+        device_flags = int(obj.get("deviceFlags") or 0)
         return {
             "flags": flags,
             **state,
+            "power_lost": bool(device_flags & DEVICE_FLAG_POWER_LOST),
+            "battery_replace": bool(device_flags & DEVICE_FLAG_BATTERY),
             "seq": self._seq,
             "on_seconds": seconds[0],
             "ch_seconds": seconds[1],
@@ -384,6 +389,8 @@ def burner_binary_sensors(coordinator, entry, device_key: str) -> list:
             MhBoilerFaultBinarySensor,
             MhLowPressureBinarySensor,
             MhBoilerLinkBinarySensor,
+            MhControllerPowerBinarySensor,
+            MhControllerBatteryBinarySensor,
         ),
     )
 
@@ -646,6 +653,45 @@ class MhBoilerLinkBinarySensor(_MhFlagBinarySensor):
     _label = "Связь с котлом"
     _flag_key = "link"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+
+class _MhControllerFlagSensor(_MhFlagBinarySensor):
+    """A controller-wide flag (deviceFlags): on the controller device, not the boiler.
+
+    Read through the fast poller, so a power cut shows within seconds even
+    when the cloud is the active source (its local data is 10 minutes old).
+    """
+
+    def __init__(self, coordinator, entry, heater: dict, device_key: str) -> None:
+        super().__init__(coordinator, entry, heater, device_key)
+        base = entry.data.get(CONF_NAME, DEFAULT_NAME)
+        self._attr_name = f"{base} {self._label}"
+        self._attr_unique_id = f"{device_key}{self._key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_key)},
+            name=base,
+            manufacturer=MANUFACTURER,
+            model=VERSION,
+        )
+
+
+class MhControllerPowerBinarySensor(_MhControllerFlagSensor):
+    """Web UI: "Потеряно электропитание" — the controller runs on its battery."""
+
+    _key = "controller_power_lost"
+    _label = "Контроллер: нет питания"
+    _flag_key = "power_lost"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_icon = "mdi:power-plug-off"
+
+
+class MhControllerBatteryBinarySensor(_MhControllerFlagSensor):
+    """Web UI: "Требуется замена аккумуляторной батареи"."""
+
+    _key = "controller_battery"
+    _label = "Контроллер: замена аккумулятора"
+    _flag_key = "battery_replace"
+    _attr_device_class = BinarySensorDeviceClass.BATTERY
 
 
 class _MhGasSensor(MhBurnerRuntimeSensor):

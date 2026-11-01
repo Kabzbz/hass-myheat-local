@@ -36,6 +36,7 @@ LOCAL_T_ROOM = 101            # room temperature
 LOCAL_T_HEATING_CIRCUIT = 102 # heating circuit (supply)
 LOCAL_T_DHW_CIRCUIT = 103     # DHW circuit
 LOCAL_T_PROBE = 112           # generic temperature probe (e.g. boiler-room sensor)
+LOCAL_T_BOILER = 303          # heater: the boiler itself
 
 # Heater "f" bits. Verified on a real controller with 5 s sampling:
 #   idle 0x920; hot-water tap open -> 0x935 (bits 0,2,4) while supply rose
@@ -50,10 +51,103 @@ HEATER_FLAG_DHW = 0x0010
 HEATER_FLAG_LINK = 0x0020
 HEATER_FLAG_LOW_PRESSURE = 0x0400  # web UI: "Низкое давление в контуре отопления"
 
+# Object severity codes ("sev"), as in the controller's web UI.
+LOCAL_SEV_NORMAL = 1
+LOCAL_SEV_WARNING = 32
+LOCAL_SEV_CRITICAL = 64
+
 # Alarm object (leak, fire, security...): the web UI (getSeverityDesc) shows
 # "Сработала тревога" for severity 64 with any of these "f" bits set.
-LOCAL_SEV_CRITICAL = 64
 ALARM_FLAGS_TRIGGERED = 0x01F0
+
+# getObjState.deviceFlags, from the web UI's system state line.
+DEVICE_FLAG_POWER_LOST = 0x02
+DEVICE_FLAG_BATTERY = 0x04
+DEVICE_FLAG_SIM_LOW = 0x10
+
+KIND_BOILER = "boiler"
+KIND_ENV = "env"
+KIND_ALARM = "alarm"
+
+_DEVICE_FLAG_TEXTS = (
+    (DEVICE_FLAG_POWER_LOST, "Потеряно электропитание."),
+    (DEVICE_FLAG_BATTERY, "Требуется замена аккумуляторной батареи."),
+    (DEVICE_FLAG_SIM_LOW, "Низкий баланс SIM-карты."),
+)
+_LOST_SENSOR = "Потеряна связь с одним из датчиков."
+_LOST_SENSORS = "Потеряна связь с датчиками."
+
+
+def device_flag_reasons(flags: int) -> list[str]:
+    """What the controller-wide flags say is wrong, in its web UI's words."""
+    return [text for bit, text in _DEVICE_FLAG_TEXTS if flags & bit]
+
+
+def device_severity_text(severity: int, flags: int) -> str:
+    """The system state line of the controller's web UI."""
+    reasons = " ".join(device_flag_reasons(flags))
+    if severity == LOCAL_SEV_CRITICAL:
+        return f"Система работает с ошибками. {reasons}".strip()
+    if severity == LOCAL_SEV_WARNING:
+        return f"Система работает с предупреждениями. {reasons}".strip()
+    return "Система работает нормально."
+
+
+def _warning_parts(kind: str, flags: int) -> list[str]:
+    if kind == KIND_BOILER:
+        parts = []
+        if flags & 0x0200:
+            parts.append("Котел не отвечает на запрос отопления.")
+        if flags & HEATER_FLAG_LOW_PRESSURE:
+            parts.append("Низкое давление в контуре отопления.")
+        elif flags & 0x0040:
+            parts.append("Предупреждение на экране котла.")
+        if flags & 0x0080:
+            parts.append("Требуется техническое обслуживание котла.")
+        if flags & 0x1000:
+            parts.append(
+                "Рекомендуется увеличить до максимума целевую температуру отопления на котле."
+            )
+        return parts
+    if kind in (KIND_ENV, KIND_ALARM) and flags & 0x04:
+        return [_LOST_SENSOR]
+    return []
+
+
+def _critical_parts(kind: str, flags: int) -> list[str]:
+    if kind == KIND_BOILER:
+        if not flags & HEATER_FLAG_LINK:
+            return ["Нет связи с котлом."]
+        return ["Ошибка на котле."] if flags & HEATER_FLAG_FAULT else []
+    parts = []
+    if kind == KIND_ENV:
+        if flags & 0x01:
+            parts.append("Критически низкая температура.")
+        if flags & 0x02:
+            parts.append("Критически высокая температура.")
+    if kind in (KIND_ENV, KIND_ALARM):
+        if flags & 0x04:
+            parts.append(_LOST_SENSOR)
+        if flags & 0x08:
+            parts.append(_LOST_SENSORS)
+    if kind == KIND_ALARM and flags & ALARM_FLAGS_TRIGGERED:
+        parts.append("Сработала тревога.")
+    return parts
+
+
+def object_severity_text(severity: int, flags: int, kind: str = "") -> str:
+    """An object's state in the words of the web UI (getSeverityDesc).
+
+    The local API gives only numbers, the cloud gives ready text; this makes
+    both sources tell the same story.
+    """
+    if severity == LOCAL_SEV_NORMAL:
+        return "Нормальное состояние."
+    if severity == LOCAL_SEV_WARNING:
+        return " ".join(_warning_parts(kind, flags)) or "Есть предупреждения."
+    if severity == LOCAL_SEV_CRITICAL:
+        return " ".join(_critical_parts(kind, flags)) or "Критическое состояние."
+    return "Состояние не было получено."
 
 
 def describe_error(err: BaseException) -> str:
@@ -275,6 +369,8 @@ def translate_local_to_cloud(
         ret = _safe_float(st.get("p101"))
         pressure = _safe_float(st.get("p109"))
         flame = bool(flags & HEATER_FLAG_FLAME)
+        sev = int(h.get("sev") or 0)
+        kind = KIND_BOILER if h.get("t", LOCAL_T_BOILER) == LOCAL_T_BOILER else ""
         heaters.append(
             {
                 "id": h.get("i"),
@@ -287,6 +383,8 @@ def translate_local_to_cloud(
                 "burnerHeating": flame and bool(flags & HEATER_FLAG_CH),
                 "burnerWater": flame and bool(flags & HEATER_FLAG_DHW),
                 "modulation": None,  # not exposed locally
+                "severity": sev,
+                "severityDesc": object_severity_text(sev, flags, kind),
                 "_flags": flags,
             }
         )
@@ -296,6 +394,8 @@ def translate_local_to_cloud(
     for e in obj.get("envs", []) or []:
         st = e.get("st") or {}
         settings = e.get("s") or {}
+        sev = int(e.get("sev") or 0)
+        flags = int(e.get("f") or 0)
         envs.append(
             {
                 "id": e.get("i"),
@@ -308,9 +408,9 @@ def translate_local_to_cloud(
                 # (sentinel = no manual goal, e.g. heating by curve). st.p4 is
                 # a 0/1 flag, not a temperature.
                 "target": _safe_float(settings.get("p3008")),
-                "demand": bool(int(e.get("f") or 0) & 0x80),
-                "severity": int(e.get("sev") or 0),
-                "severityDesc": "",
+                "demand": bool(flags & 0x80),
+                "severity": sev,
+                "severityDesc": object_severity_text(sev, flags, KIND_ENV),
                 # Plain temperature probes (boiler room, return pipe) have
                 # nothing to control: no climate / water_heater for them.
                 "_readonly": e.get("t") == LOCAL_T_PROBE,
@@ -321,14 +421,15 @@ def translate_local_to_cloud(
     engs: list[dict[str, Any]] = []
     for g in obj.get("engs", []) or []:
         flags = int(g.get("f") or 0)
+        sev = int(g.get("sev") or 0)
         engs.append(
             {
                 "id": g.get("i"),
                 "type": "engine",
                 "name": (g.get("n") or "").strip(),
                 "turnedOn": bool(flags & 0x1),
-                "severity": int(g.get("sev") or 0),
-                "severityDesc": "",
+                "severity": sev,
+                "severityDesc": object_severity_text(sev, flags),
             }
         )
 
@@ -344,7 +445,7 @@ def translate_local_to_cloud(
                 "name": (a.get("n") or "").strip(),
                 "alarm": sev == LOCAL_SEV_CRITICAL and bool(flags & ALARM_FLAGS_TRIGGERED),
                 "severity": sev,
-                "severityDesc": "",
+                "severityDesc": object_severity_text(sev, flags, KIND_ALARM),
             }
         )
 
@@ -367,7 +468,7 @@ def translate_local_to_cloud(
         "alarms": alarms,
         "dataActual": True,
         "severity": severity,
-        "severityDesc": "",
+        "severityDesc": device_severity_text(severity, int(obj.get("deviceFlags") or 0)),
         "weatherTemp": None,
         "city": "",
         # Local extras — non-cloud fields used by local-aware sensors

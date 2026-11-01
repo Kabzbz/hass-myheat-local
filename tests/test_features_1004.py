@@ -242,7 +242,7 @@ async def test_cloud_timeout_warns_once_without_traceback(hass, aioclient_mock, 
     assert not [r for r in records if r.levelno >= logging.ERROR]
     assert not [r for r in records if r.exc_info]
     assert [r.getMessage() for r in records if r.levelno == logging.WARNING] == [
-        "MyHeat cloud: getDeviceInfo failed: no answer in 10 s"
+        "MyHeat cloud: getDeviceInfo failed: no answer in 20 s"
     ]
     assert [r.getMessage() for r in records if "Switched to LOCAL" in r.getMessage()] == [
         "Switched to LOCAL source (cloud: TimeoutError)"

@@ -10,6 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import ENV_TYPE_HUMIDITY
 from .burner import burner_counter_sensors
 from .const import SOURCE_CLOUD, SOURCE_LOCAL, SOURCE_OFFLINE
+from .local_api import device_flag_reasons
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
 from .entity import MhEntity, MhHeaterEntity, MhEnvEntity, MhEngEntity, stable_device_key
 
@@ -114,12 +115,33 @@ class MhSeveritySensor(MhEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
-        return self.coordinator.data.get("severityDesc")
+        # never an empty state: "" is not "unknown" for HA and clutters history
+        return self.coordinator.data.get("severityDesc") or None
+
+    def _reasons(self) -> list[str]:
+        """What exactly is wrong: «Объект: причина» for every object not normal.
+
+        Empty for a stale cloud snapshot: every object then only says how old
+        the data is, and the status text already says that.
+        """
+        data = self.coordinator.data
+        if not data.get("dataActual"):
+            return []
+        reasons = []
+        for group in ("heaters", "envs", "engs", "alarms"):
+            for obj in data.get(group) or []:
+                if not isinstance(obj, dict) or (obj.get("severity") or 0) <= 1:
+                    continue
+                name = (obj.get("name") or "").strip()
+                desc = (obj.get("severityDesc") or "").strip()
+                reasons.append(f"{name}: {desc}" if name and desc else name or desc)
+        return reasons + device_flag_reasons(self.coordinator.device_flags)
 
     @property
     def extra_state_attributes(self) -> dict:
         return {
             "код_статуса": self.coordinator.data.get("severity", 1),
+            "причины": self._reasons(),
             "актуальные_данные": self.coordinator.data.get("dataActual", False),
             # triggered alarms, not every alarm object set up on the controller
             "количество_тревог": sum(

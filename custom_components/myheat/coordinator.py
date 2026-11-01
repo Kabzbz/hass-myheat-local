@@ -116,6 +116,17 @@ class MhDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         return self._local_only
 
     @property
+    def device_flags(self) -> int:
+        """Controller-wide flags (getObjState.deviceFlags), the freshest known.
+
+        The burner poller reads them every few seconds; in cloud mode the
+        main data has them only from the 10-minute local refresh.
+        """
+        obj = self.burner.fresh_obj_state() if self.burner is not None else None
+        obj = obj or (self.data or {}).get("_local") or {}
+        return int(obj.get("deviceFlags") or 0)
+
+    @property
     def local_cache_at(self) -> float:
         """time.monotonic() of the data in data["_local"]; 0 = stale/never."""
         return self._local_cache_at

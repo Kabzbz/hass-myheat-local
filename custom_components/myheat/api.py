@@ -7,15 +7,13 @@ from typing import Any, Union
 import aiohttp
 import voluptuous as vol
 
-from .const import VERSION
+from .const import DEFAULT_CLOUD_TIMEOUT, VERSION
 from .local_api import (
     LocalApiError,
     LocalUnsupportedError,
     MhLocalApiClient,
     describe_error,
 )
-
-TIMEOUT = 10
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -164,11 +162,13 @@ class MhApiClient:
         session: aiohttp.ClientSession,
         local_client: "MhLocalApiClient | None" = None,
         local_only: bool = False,
+        timeout: int = DEFAULT_CLOUD_TIMEOUT,
     ) -> None:
         self._username = username
         self._api_key = api_key
         self._device_id: int | None = device_id
         self._session: aiohttp.ClientSession = session
+        self._timeout = timeout
         self._local = local_client
         self._local_only = bool(local_only)
         # inside a streak of failed cloud requests: log only the first one
@@ -383,7 +383,7 @@ class MhApiClient:
             kwargs["deviceId"] = self._device_id
 
         try:
-            async with asyncio.timeout(TIMEOUT):
+            async with asyncio.timeout(self._timeout):
                 response = await self._session.post(url, headers=HEADERS, json=kwargs)
                 data = await response.json()
 
@@ -400,7 +400,7 @@ class MhApiClient:
             self._log_failure(action, f"refused, {ex}")
             raise
         except TimeoutError:  # before OSError: TimeoutError is one of them
-            self._log_failure(action, f"no answer in {TIMEOUT} s")
+            self._log_failure(action, f"no answer in {self._timeout} s")
             raise
         except (aiohttp.ClientError, OSError) as ex:  # incl. DNS errors
             self._log_failure(action, describe_error(ex))

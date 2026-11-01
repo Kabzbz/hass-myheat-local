@@ -59,6 +59,7 @@
         "title": "Настройки локального подключения",
         "description": "Меняются без удаления интеграции — история и сущности сохраняются. После сохранения интеграция перезагрузится. Облачный логин/ключ здесь не меняются (это другой аккаунт — добавьте интеграцию заново).",
         "data": {
+          "cloud_timeout": "Cloud request timeout",
           "local_enabled": "Использовать локальное подключение (резерв)",
           "local_only": "Только локально (без облака)",
           "local_host": "IP-адрес или хост контроллера",
@@ -73,6 +74,7 @@
           "gas_rate_max": "Gas flow at full power (100 % modulation)"
         },
         "data_description": {
+          "cloud_timeout": "How long to wait for the MyHeat cloud before using the controller. Too short: the source flips to local on every slow answer, and modulation is lost meanwhile.",
           "gas_rate": "Gas = burner time × this flow. Used when the range below is not set, and while modulation is unknown. Empty = no gas estimate.",
           "gas_rate_min": "From the boiler manual (Protherm Gepard 24: 1.05). With both minimum and maximum set, gas follows the burner modulation from the MyHeat cloud.",
           "gas_rate_max": "From the boiler manual (Protherm Gepard 24: 2.80). Only the cloud reports modulation: without it the average flow is used, or the middle of the range if that is empty."

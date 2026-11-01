@@ -26,6 +26,7 @@ from .api import MhApiClient
 from .const import (
     CONF_API_KEY,
     CONF_BURNER_POLL_INTERVAL,
+    CONF_CLOUD_TIMEOUT,
     CONF_GAS_RATE,
     CONF_GAS_RATE_MAX,
     CONF_GAS_RATE_MIN,
@@ -42,6 +43,7 @@ from .const import (
     CONF_NAME,
     CONF_USERNAME,
     DEFAULT_BURNER_POLL_INTERVAL,
+    DEFAULT_CLOUD_TIMEOUT,
     DEFAULT_LOCAL_HOST,
     DEFAULT_LOCAL_LOGIN,
     DEFAULT_LOCAL_PASSWORD,
@@ -489,6 +491,10 @@ class MhOptionsFlow(OptionsFlow):
                         CONF_GAS_RATE_MAX: gas_max,
                     }
                 )
+                if has_cloud:
+                    data[CONF_CLOUD_TIMEOUT] = int(
+                        user_input.get(CONF_CLOUD_TIMEOUT, DEFAULT_CLOUD_TIMEOUT)
+                    )
                 # async_update_entry fires the entry's update listener, which
                 # reloads the integration — no explicit reload needed here.
                 self.hass.config_entries.async_update_entry(entry, data=data)
@@ -496,8 +502,19 @@ class MhOptionsFlow(OptionsFlow):
 
         current = user_input or data
         sec, flow = _units(self.hass)
+        fields = (
+            {
+                vol.Optional(
+                    CONF_CLOUD_TIMEOUT,
+                    default=int(current.get(CONF_CLOUD_TIMEOUT) or DEFAULT_CLOUD_TIMEOUT),
+                ): _seconds(5, 60, sec),
+            }
+            if has_cloud
+            else {}
+        )
         schema = vol.Schema(
             {
+                **fields,
                 vol.Optional(
                     CONF_LOCAL_ENABLED,
                     default=bool(current.get(CONF_LOCAL_ENABLED, False)),

@@ -17,6 +17,7 @@ from .burner import MhBurnerCoordinator
 from .const import (
     CONF_API_KEY,
     CONF_BURNER_POLL_INTERVAL,
+    CONF_CLOUD_TIMEOUT,
     CONF_DEVICE_ID,
     CONF_DEVICE_KEY,
     CONF_LOCAL_ENABLED,
@@ -28,6 +29,7 @@ from .const import (
     CONF_LOCAL_TIMEOUT,
     CONF_USERNAME,
     DEFAULT_BURNER_POLL_INTERVAL,
+    DEFAULT_CLOUD_TIMEOUT,
     DEFAULT_LOCAL_PROTOCOL,
     DEFAULT_LOCAL_TIMEOUT,
     DOMAIN,
@@ -87,6 +89,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MhConfigEntry):
             session=session,
             local_client=local_client,
             local_only=False,
+            timeout=int(entry.data.get(CONF_CLOUD_TIMEOUT, DEFAULT_CLOUD_TIMEOUT)),
         )
     else:
         # In local-only mode we still expose an MhApiClient (for write routing),
