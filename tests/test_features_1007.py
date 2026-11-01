@@ -53,6 +53,15 @@ def lost_return_sensor():
     return obj
 
 
+def status_sensor(hass):
+    """The sensor «Статус системы»: a binary sensor has the same name, so
+    states_by_name can return either of them."""
+    return next(
+        s for s in hass.states.async_all("sensor")
+        if s.attributes.get("friendly_name", "").endswith("Статус системы")
+    )
+
+
 # --- 1. the controller's numbers in the words of its web UI (getSeverityDesc) --
 
 @pytest.mark.parametrize(
@@ -133,7 +142,7 @@ async def test_local_status_names_the_lost_sensor(hass, aioclient_mock):
     mock_local_obj(aioclient_mock, lost_return_sensor())
     await setup(hass, local_data())
     st = states_by_name(hass)
-    status = st[f"MyHeat ({HOST}) Статус системы"]
+    status = status_sensor(hass)
     assert status.state == "Система работает с ошибками."
     assert status.attributes["причины"] == [RETURN_LOST]
     assert status.attributes["код_статуса"] == 64
@@ -145,7 +154,7 @@ async def test_local_status_names_the_lost_sensor(hass, aioclient_mock):
 async def test_local_status_all_fine(hass, aioclient_mock):
     mock_local(aioclient_mock)
     await setup(hass, local_data())
-    status = states_by_name(hass)[f"MyHeat ({HOST}) Статус системы"]
+    status = status_sensor(hass)
     assert status.state == "Система работает нормально."
     # the hot water circuit (severity 0, no probe) is not a problem
     assert status.attributes["причины"] == []
@@ -159,7 +168,7 @@ async def test_cloud_status_names_the_object(hass, aioclient_mock):
     )
     aioclient_mock.post(CLOUD, json=info)
     await setup(hass, hybrid_data())
-    status = states_by_name(hass)["myheat Статус системы"]
+    status = status_sensor(hass)
     assert status.state == "Критическое состояние системы."
     assert status.attributes["причины"] == ["Температура помещения: Критически низкая температура."]
 
@@ -169,7 +178,7 @@ async def test_triggered_alarm_is_a_reason(hass, aioclient_mock):
     obj["alarms"] = [{"i": 80, "n": "Протечка ", "sev": 64, "f": 0x10}]
     mock_local_obj(aioclient_mock, obj)
     await setup(hass, local_data())
-    status = states_by_name(hass)[f"MyHeat ({HOST}) Статус системы"]
+    status = status_sensor(hass)
     assert status.attributes["причины"] == ["Протечка: Сработала тревога."]
 
 
@@ -183,7 +192,7 @@ async def test_stale_cloud_gives_no_reasons(hass, aioclient_mock):
     data = hybrid_data()
     data[CONF_LOCAL_ENABLED] = False
     await setup(hass, data)
-    status = states_by_name(hass)["myheat Статус системы"]
+    status = status_sensor(hass)
     assert status.state == old
     assert status.attributes["причины"] == []
 
@@ -193,7 +202,7 @@ async def test_empty_status_is_unknown_not_blank(hass, aioclient_mock):
     data = hybrid_data()
     data[CONF_LOCAL_ENABLED] = False
     await setup(hass, data)
-    assert states_by_name(hass)["myheat Статус системы"].state == "unknown"
+    assert status_sensor(hass).state == "unknown"
 
 
 # --- 3. controller-wide flags ---------------------------------------------------
@@ -225,7 +234,7 @@ async def test_controller_lost_power(hass, aioclient_mock):
     assert power.attributes["device_class"] == "problem"
     assert hass.states.get(BATTERY).state == "off"
 
-    status = states_by_name(hass)[f"MyHeat ({HOST}) Статус системы"]
+    status = status_sensor(hass)
     assert status.state == "Система работает с предупреждениями. Потеряно электропитание."
     assert status.attributes["причины"] == ["Потеряно электропитание."]
 
@@ -257,7 +266,7 @@ async def test_hybrid_flags_come_from_the_fast_poll(hass, aioclient_mock):
     mock_local(aioclient_mock)
     aioclient_mock.post(CLOUD, json=CLOUD_INFO)
     entry = await setup(hass, hybrid_data())
-    assert states_by_name(hass)["myheat Статус системы"].attributes["причины"] == []
+    assert status_sensor(hass).attributes["причины"] == []
 
     aioclient_mock.clear_requests()
     mock_local_obj(aioclient_mock, with_device_flags(0x02))
@@ -265,7 +274,7 @@ async def test_hybrid_flags_come_from_the_fast_poll(hass, aioclient_mock):
     await entry.runtime_data.burner.async_refresh()
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
-    assert states_by_name(hass)["myheat Статус системы"].attributes["причины"] == [
+    assert status_sensor(hass).attributes["причины"] == [
         "Потеряно электропитание."
     ]
 
@@ -276,7 +285,7 @@ async def test_no_controller_flags_in_cloud_only(hass, aioclient_mock):
     data[CONF_LOCAL_ENABLED] = False
     await setup(hass, data)
     assert not [s for s in hass.states.async_all() if "kontroller_net" in s.entity_id]
-    assert states_by_name(hass)["myheat Статус системы"].attributes["причины"] == []
+    assert status_sensor(hass).attributes["причины"] == []
 
 
 # --- 4. cloud timeout -----------------------------------------------------------
