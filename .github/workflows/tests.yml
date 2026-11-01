@@ -30,7 +30,8 @@ jobs:
           pip install "homeassistant==${{ matrix.homeassistant }}" pytest-homeassistant-custom-component ruff
 
       - name: Lint (errors only)
-        run: ruff check --select F,E9 --output-format github custom_components tests
+        # py313: also flag syntax that only Python 3.14 accepts (HA may run on 3.13)
+        run: ruff check --target-version py313 --select F,E9 --output-format github custom_components tests
 
       - name: Tests
         run: python -m pytest -q
