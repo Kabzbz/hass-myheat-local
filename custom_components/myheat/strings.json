@@ -44,6 +44,7 @@
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
       "cannot_connect_local": "Не удалось достучаться до контроллера. Проверьте IP, login и password.",
+      "local_no_data": "Вход на контроллер прошёл, но данные он не отдаёт. Подробности — в журнале HA (поиск myheat).",
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
       "unknown": "[%key:common::config_flow::error::unknown%]",
       "device_not_found": "С этим ключом не найден контроллер этой интеграции — проверьте аккаунт."
@@ -83,6 +84,7 @@
     },
     "error": {
       "cannot_connect_local": "Не удалось достучаться до контроллера. Проверьте IP, login и password.",
+      "local_no_data": "Вход на контроллер прошёл, но данные он не отдаёт. Подробности — в журнале HA (поиск myheat).",
       "cloud_creds_required": "Интеграция добавлена в режиме «Только локально» — облачных данных нет. Чтобы включить облако, удалите и добавьте интеграцию заново с логином и API-ключом.",
       "gas_range_invalid": "Set both ends of the gas range — minimum and maximum (maximum not below minimum) — or leave both empty."
     }

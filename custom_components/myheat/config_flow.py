@@ -4,7 +4,6 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import (
-    CONN_CLASS_CLOUD_POLL,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -87,6 +86,37 @@ def _gas_flow(unit: str) -> NumberSelector:
     )
 
 
+async def _check_local(hass: HomeAssistant, settings: dict[str, Any]) -> str | None:
+    """None if the controller lets us in AND gives data, else an error key.
+
+    A login alone is not enough: some controllers accept it and then refuse
+    every data request (403), which used to save "without errors" and show
+    nothing.
+    """
+    try:
+        client = MhLocalApiClient(
+            host=(settings.get(CONF_LOCAL_HOST) or "").strip(),
+            login=settings.get(CONF_LOCAL_LOGIN, ""),
+            password=settings.get(CONF_LOCAL_PASSWORD, ""),
+            session=async_create_clientsession(hass),
+            protocol=settings.get(CONF_LOCAL_PROTOCOL, DEFAULT_LOCAL_PROTOCOL),
+            timeout=int(settings.get(CONF_LOCAL_TIMEOUT, DEFAULT_LOCAL_TIMEOUT)),
+        )
+        await client.async_login()
+    except (LocalApiError, ValueError) as err:
+        _LOGGER.warning("local controller probe failed: %s", describe_error(err))
+        return "cannot_connect_local"
+    try:
+        await client.async_get_state()
+    except LocalApiError as err:
+        _LOGGER.warning(
+            "the controller accepted the login but gives no data: %s",
+            describe_error(err),
+        )
+        return "local_no_data"
+    return None
+
+
 def _suggested(value: Any) -> dict[str, Any]:
     """Pre-fill a gas box with the saved value; empty when it is not set."""
     try:
@@ -99,8 +129,9 @@ def _suggested(value: Any) -> dict[str, Any]:
 class MhFlowHandler(ConfigFlow, domain=DOMAIN):
     """Config flow for myheat."""
 
+    # The connection class comes from "iot_class" in manifest.json
+    # (CONN_CLASS_* constants are deprecated, gone in HA 2027.5).
     VERSION = 2
-    CONNECTION_CLASS = CONN_CLASS_CLOUD_POLL
 
     def __init__(self) -> None:
         super().__init__()
@@ -260,15 +291,9 @@ class MhFlowHandler(ConfigFlow, domain=DOMAIN):
                 }
             )
 
-            ok = await self._probe_local(
-                host=self._local[CONF_LOCAL_HOST],
-                login=self._local[CONF_LOCAL_LOGIN],
-                password=self._local[CONF_LOCAL_PASSWORD],
-                protocol=self._local[CONF_LOCAL_PROTOCOL],
-                timeout=self._local[CONF_LOCAL_TIMEOUT],
-            )
-            if not ok:
-                errors["base"] = "cannot_connect_local"
+            error = await _check_local(self.hass, self._local)
+            if error:
+                errors["base"] = error
             else:
                 if self._local[CONF_LOCAL_ONLY]:
                     return await self._finish_local_only()
@@ -398,31 +423,6 @@ class MhFlowHandler(ConfigFlow, domain=DOMAIN):
             )
             return []
 
-    async def _probe_local(
-        self,
-        *,
-        host: str,
-        login: str,
-        password: str,
-        protocol: str = DEFAULT_LOCAL_PROTOCOL,
-        timeout: int = DEFAULT_LOCAL_TIMEOUT,
-    ) -> bool:
-        """Verify the controller is reachable and credentials are accepted."""
-        try:
-            session = async_create_clientsession(self.hass)
-            client = MhLocalApiClient(
-                host=host,
-                login=login,
-                password=password,
-                session=session,
-                protocol=protocol,
-                timeout=timeout,
-            )
-            await client.async_login()
-            return True
-        except (LocalApiError, ValueError) as err:
-            _LOGGER.warning("local controller probe failed: %s", describe_error(err))
-            return False
 
 
 class MhOptionsFlow(OptionsFlow):
@@ -458,9 +458,9 @@ class MhOptionsFlow(OptionsFlow):
             elif (gas_min > 0) != (gas_max > 0) or gas_max < gas_min:
                 errors["base"] = "gas_range_invalid"
             elif local_enabled:
-                ok = await self._probe_local(user_input)
-                if not ok:
-                    errors["base"] = "cannot_connect_local"
+                error = await _check_local(self.hass, user_input)
+                if error:
+                    errors["base"] = error
 
             if not errors:
                 data.update(
@@ -571,22 +571,3 @@ class MhOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
-
-    async def _probe_local(self, user_input: dict[str, Any]) -> bool:
-        try:
-            session = async_create_clientsession(self.hass)
-            client = MhLocalApiClient(
-                host=(user_input.get(CONF_LOCAL_HOST) or "").strip(),
-                login=user_input.get(CONF_LOCAL_LOGIN, ""),
-                password=user_input.get(CONF_LOCAL_PASSWORD, ""),
-                session=session,
-                protocol=user_input.get(CONF_LOCAL_PROTOCOL, DEFAULT_LOCAL_PROTOCOL),
-                timeout=int(user_input.get(CONF_LOCAL_TIMEOUT, DEFAULT_LOCAL_TIMEOUT)),
-            )
-            await client.async_login()
-            return True
-        except (LocalApiError, ValueError) as err:
-            _LOGGER.warning(
-                "local controller probe failed (options flow): %s", describe_error(err)
-            )
-            return False

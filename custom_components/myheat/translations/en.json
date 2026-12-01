@@ -46,6 +46,7 @@
       "invalid_auth": "Auth error",
       "unknown": "Unknown error",
       "cannot_connect_local": "Cannot reach the controller. Check IP, login and password.",
+      "local_no_data": "The controller accepted the login but returns no data. See the Home Assistant log (search for myheat).",
       "device_not_found": "No controller of this integration was found for this key — check the account."
     },
     "abort": {
@@ -83,6 +84,7 @@
     },
     "error": {
       "cannot_connect_local": "Cannot reach the controller. Check IP, login and password.",
+      "local_no_data": "The controller accepted the login but returns no data. See the Home Assistant log (search for myheat).",
       "cloud_creds_required": "This integration was added in local-only mode — there are no cloud credentials. To enable cloud, remove and re-add the integration with login and API key.",
       "gas_range_invalid": "Set both ends of the gas range — minimum and maximum (maximum not below minimum) — or leave both empty."
     }

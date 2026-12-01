@@ -21,6 +21,10 @@ WATER_HEATER_ENV_TYPES = (ENV_TYPE_BOILER_TEMPERATURE, ENV_TYPE_DHW_TEMPERATURE)
 OPERATION_MODE_ON = STATE_ON
 OPERATION_MODE_OFF = STATE_OFF
 
+# HA 2026.11 renamed the temperature members to native_* (the old names warn
+# and stop working in 2027.11); older HA, still supported, has only the old ones.
+_NATIVE = hasattr(WaterHeaterEntity, "native_target_temperature")
+
 # Goal for turning hot water on when no earlier goal is known (kept within the
 # controller's limits, e.g. 40–65 °C).
 DEFAULT_TURN_ON_GOAL = 45.0
@@ -70,7 +74,10 @@ class MhEnvWaterHeater(MhEnvEntity, WaterHeaterEntity):
         OPERATION_MODE_ON,
     ]
 
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    if _NATIVE:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
 
     def __init__(
         self,
@@ -80,8 +87,7 @@ class MhEnvWaterHeater(MhEnvEntity, WaterHeaterEntity):
     ):
         super().__init__(coordinator, config_entry, env)
 
-        self._attr_current_temperature = None
-        self._attr_target_temperature = None
+        self._set_temperatures(None, None)
         # last goal seen while on: turning hot water back on restores it
         self._last_target: float | None = None
         # Fill state right away instead of showing "unknown" until the next poll.
@@ -126,6 +132,14 @@ class MhEnvWaterHeater(MhEnvEntity, WaterHeaterEntity):
             "is_burning": e.get("demand", False),
         }
 
+    def _set_temperatures(self, current: float | None, target: float | None) -> None:
+        if _NATIVE:
+            self._attr_native_current_temperature = current
+            self._attr_native_target_temperature = target
+        else:
+            self._attr_current_temperature = current
+            self._attr_target_temperature = target
+
     def _update_from_data(self) -> None:
         e = self.get_env()
         if not e:
@@ -135,9 +149,8 @@ class MhEnvWaterHeater(MhEnvEntity, WaterHeaterEntity):
             # the controller's real range (e.g. 40–65 °C) instead of 7–85
             self._attr_min_temp, self._attr_max_temp = limits
         target = e.get("target")
-        self._attr_current_temperature = e.get("value")
         # None while off: a 0 here used to be sent back as a real goal by turn_on
-        self._attr_target_temperature = target
+        self._set_temperatures(e.get("value"), target)
         if target:
             self._last_target = target
         self._attr_current_operation = (

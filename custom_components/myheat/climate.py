@@ -26,6 +26,10 @@ from .entity import MhEnvEntity
 
 WATER_HEATER_ENV_TYPES = (ENV_TYPE_BOILER_TEMPERATURE, ENV_TYPE_DHW_TEMPERATURE)
 
+# HA 2026.11 renamed the temperature members to native_* (the old names warn
+# and stop working in 2027.11); older HA, still supported, has only the old ones.
+_NATIVE = hasattr(ClimateEntity, "native_target_temperature")
+
 # Cloud-only installs have no way to read the controller's mode list, so they
 # keep the historical fixed mapping. Mode ids are user-configurable on the
 # controller, so with the local API enabled the real list is used instead.
@@ -90,7 +94,10 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
     )
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
     _attr_target_temperature_step = 1.0
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    if _NATIVE:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
 
     def __init__(
         self,
@@ -104,8 +111,8 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
         self._attr_preset_modes = [PRESET_NONE]
         self._attr_hvac_mode = HVACMode.OFF
         self._attr_hvac_action = None
-        self._attr_current_temperature = None
-        self._attr_target_temperature = None
+        self._target: float | None = None
+        self._set_temperatures(None, None)
         # Fill state right away: otherwise after an HA restart the thermostat
         # shows "off" with no temperature until the next poll.
         self._update_from_data()
@@ -204,7 +211,7 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
         if hvac_mode == HVACMode.OFF:
             goal = None
         else:
-            goal = self._attr_target_temperature
+            goal = self._target
             if goal is None:
                 goal = 24  # some reasonable value to turn the heater on
         # changeMode=1 writes the goal into the active mode/schedule;
@@ -222,6 +229,15 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
         )
         await self.coordinator.async_request_refresh()
 
+    def _set_temperatures(self, current: float | None, target: float | None) -> None:
+        self._target = target
+        if _NATIVE:
+            self._attr_native_current_temperature = current
+            self._attr_native_target_temperature = target
+        else:
+            self._attr_current_temperature = current
+            self._attr_target_temperature = target
+
     def _update_from_data(self) -> None:
         e = self.get_env()
         if e:
@@ -229,18 +245,14 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
             self._attr_min_temp, self._attr_max_temp = (
                 self.controller_goal_limits() or _temp_limits(e)
             )
-            self._attr_current_temperature = e.get("value")
-            self._attr_target_temperature = e.get("target")
+            target = e.get("target")
+            self._set_temperatures(e.get("value"), target)
             self._attr_hvac_action = (
                 (HVACAction.HEATING if e.get("demand", False) else HVACAction.IDLE)
-                if self._attr_target_temperature is not None
+                if target is not None
                 else HVACAction.OFF
             )
-            self._attr_hvac_mode = (
-                HVACMode.HEAT
-                if self._attr_target_temperature is not None
-                else HVACMode.OFF
-            )
+            self._attr_hvac_mode = HVACMode.HEAT if target is not None else HVACMode.OFF
         self._update_presets()
 
     @callback

@@ -30,6 +30,12 @@ _LOGGER = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 30
 NO_VALUE_SENTINEL = -16777216
 
+# Session cookie set by /api/login. Some controllers (MyHeat Pro) answer 403
+# to every request without it; others don't check. HA's shared HTTP session
+# has a strict cookie jar that drops cookies from IP-address hosts (RFC 2109),
+# and the controller is usually set up by IP — so the client keeps it itself.
+SESSION_COOKIE = "EspSessId"
+
 # Local env "type" t-codes seen in the wild — used to disambiguate
 # inside the heating_circuit subtype:
 LOCAL_T_ROOM = 101            # room temperature
@@ -196,13 +202,24 @@ class MhLocalApiClient:
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._lock = asyncio.Lock()
         self._authenticated = False
+        self._sid: str | None = None  # value of SESSION_COOKIE
 
     @property
     def host(self) -> str:
         return self._base
 
+    def _remember_sid(self, resp: aiohttp.ClientResponse) -> None:
+        """Take the session cookie from an answer, whatever the cookie jar did."""
+        morsel = resp.cookies.get(SESSION_COOKIE)
+        if morsel is not None and morsel.value:
+            self._sid = morsel.value
+
+    def _headers(self) -> dict[str, str] | None:
+        return {"Cookie": f"{SESSION_COOKIE}={self._sid}"} if self._sid else None
+
     async def async_login(self) -> None:
         url = f"{self._base}/api/login"
+        self._sid = None
         try:
             async with self._session.post(
                 url,
@@ -212,20 +229,26 @@ class MhLocalApiClient:
                 if resp.status != 200:
                     raise LocalApiError(f"login HTTP {resp.status}")
                 data = await resp.json(content_type=None)
+                self._remember_sid(resp)
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise LocalApiError(f"login failed: {describe_error(err)}") from err
 
         if not isinstance(data, dict) or not data.get("status"):
             raise LocalAuthError("controller rejected credentials")
         self._authenticated = True
-        _LOGGER.debug("MyHeat local login OK at %s", self._base)
+        _LOGGER.debug(
+            "MyHeat local login OK at %s (session cookie: %s)",
+            self._base,
+            "yes" if self._sid else "no",
+        )
 
     async def _post(self, path: str, payload: dict | None = None) -> Any:
         url = f"{self._base}{path}"
         try:
             async with self._session.post(
-                url, json=payload or {}, timeout=self._timeout
+                url, json=payload or {}, timeout=self._timeout, headers=self._headers()
             ) as resp:
+                self._remember_sid(resp)
                 if resp.status in (401, 403):
                     raise LocalAuthError(f"unauthorized HTTP {resp.status}")
                 if resp.status != 200:
