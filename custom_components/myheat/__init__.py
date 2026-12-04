@@ -36,9 +36,11 @@ from .const import (
     PLATFORMS,
     STARTUP_MESSAGE,
 )
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from .const import CONF_NAME  # noqa: F401
+from .const import CONF_NAME, DEFAULT_NAME, MANUFACTURER, VERSION
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
+from .entity import stable_device_key
 from .local_api import MhLocalApiClient, describe_error
 from .services import async_setup_services
 
@@ -121,6 +123,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: MhConfigEntry):
         # the whole integration (in hybrid mode the cloud still works).
         await burner.async_refresh()
         coordinator.burner = burner
+
+    # The platforms start in parallel. A zone or equipment device that links
+    # to the controller's device (via_device) before that device exists loses
+    # the link, and HA 2026.5 warns about it, so register the controller first.
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, stable_device_key(entry))},
+        name=entry.data.get(CONF_NAME, DEFAULT_NAME),
+        manufacturer=MANUFACTURER,
+        model=VERSION,
+        configuration_url="https://my.myheat.net",
+    )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # async_on_unload removes the listener on unload — otherwise every reload

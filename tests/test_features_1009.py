@@ -6,6 +6,7 @@ import copy
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -14,6 +15,7 @@ from custom_components.myheat.const import (
     CONF_LOCAL_ENABLED,
     CONF_LOCAL_ONLY,
     DOMAIN,
+    VERSION,
 )
 from custom_components.myheat.envs import env_platform
 from custom_components.myheat.local_api import (
@@ -412,3 +414,31 @@ async def test_local_curve_payload_zero_is_no_curve():
 
     await MhLocalApiClient.async_set_env_curve(Client(), obj_id=46, curve=0)
     assert sent == [{"id": 46, "target": "env", "value": S, "curve": S}]
+
+
+# --- the controller's device exists before the platforms start -----------------
+
+@pytest.mark.parametrize("data", [local_data, hybrid_data], ids=["local", "hybrid"])
+async def test_controller_device_before_platforms(hass, aioclient_mock, monkeypatch, data):
+    """The platforms start in parallel: a zone registered before the controller's
+    own device lost its link to it (HA 2026.5 warned, CI caught it once)."""
+    mock_obj(aioclient_mock, real_obj(), cloud=cloud_with_probes())
+    reg = dr.async_get(hass)
+    seen = []
+    forward = hass.config_entries.async_forward_entry_setups
+
+    async def check(entry, platforms):
+        main_id = (DOMAIN, entry.data[CONF_DEVICE_KEY])
+        seen.extend(d for d in dr.async_entries_for_config_entry(reg, entry.entry_id)
+                    if main_id in d.identifiers)
+        return await forward(entry, platforms)
+
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", check)
+    entry = await setup_with(hass, data())
+    assert len(seen) == 1
+    main = seen[0]
+    devices = dr.async_entries_for_config_entry(reg, entry.entry_id)
+    children = [d for d in devices if d.id != main.id]
+    assert children
+    assert [d.name for d in children if d.via_device_id != main.id] == []
+    assert reg.async_get(main.id).model == VERSION
