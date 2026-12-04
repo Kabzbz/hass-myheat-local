@@ -41,8 +41,28 @@ SESSION_COOKIE = "EspSessId"
 LOCAL_T_ROOM = 101            # room temperature
 LOCAL_T_HEATING_CIRCUIT = 102 # heating circuit (supply)
 LOCAL_T_DHW_CIRCUIT = 103     # DHW circuit
+LOCAL_T_HUMIDITY = 109        # humidity env (web UI: envType "humidity")
 LOCAL_T_PROBE = 112           # generic temperature probe (e.g. boiler-room sensor)
+LOCAL_T_PRESSURE = 113        # pressure env (web UI: envType "pressure")
 LOCAL_T_BOILER = 303          # heater: the boiler itself
+# Engineering objects the web UI labels АВТО / ЗАКР / ОТКР instead of
+# АВТО / ВЫКЛ / ВКЛ (308 = three-way valve on a real controller).
+LOCAL_VALVE_TYPES = (305, 308, 309)
+
+# Env settings ("s") read by the controller's web UI.
+ENV_S_GOAL = "p3008"            # manual goal; sentinel = none (curve / schedule / off)
+ENV_S_GOAL_MAX = "p3011"
+ENV_S_GOAL_MIN = "p3012"
+ENV_S_CURVE = "p3022"           # active heating curve id; sentinel = none
+ENV_S_CONTROLLED = "p3026"      # "0" = a plain value, nothing to control
+ENV_S_KIND = "p3028"            # "temperature" / "humidity" / "pressure" (often absent)
+ENV_S_CURVE_SUPPORT = "p3049"   # > 0 = a heating curve can be chosen
+ENG_S_GOAL = "p3008"            # sentinel = automatic, 0 = forced off, 1 = forced on
+
+# The cloud's numbers for an engineering object's mode (setEngGoal goal).
+ENG_MODE_AUTO = -1
+ENG_MODE_OFF = 0
+ENG_MODE_ON = 1
 
 # Heater "f" bits. Verified on a real controller with 5 s sampling:
 #   idle 0x920; hot-water tap open -> 0x935 (bits 0,2,4) while supply rose
@@ -288,6 +308,9 @@ class MhLocalApiClient:
 
     # --- write methods ---
 
+    # The payloads below are the ones the controller's web UI sends: a goal and
+    # a heating curve always go together, the unused one as the sentinel.
+
     async def async_set_env_goal(
         self, *, obj_id: int, goal: float | int | None
     ) -> None:
@@ -295,21 +318,26 @@ class MhLocalApiClient:
         value = NO_VALUE_SENTINEL if goal is None else float(goal)
         await self._post_with_relogin(
             "/api/setObjState",
-            {"id": int(obj_id), "target": "env", "value": value},
+            {"id": int(obj_id), "target": "env", "value": value,
+             "curve": NO_VALUE_SENTINEL},
         )
 
     async def async_set_env_curve(self, *, obj_id: int, curve: int) -> None:
+        number = int(curve)
         await self._post_with_relogin(
             "/api/setObjState",
-            {"id": int(obj_id), "target": "env", "curve": int(curve)},
+            {"id": int(obj_id), "target": "env", "value": NO_VALUE_SENTINEL,
+             "curve": number if number > 0 else NO_VALUE_SENTINEL},
         )
 
     async def async_set_eng_goal(
         self, *, obj_id: int, goal: float | int
     ) -> None:
+        # The cloud's "automatic" is -1; the controller takes the sentinel.
+        value = NO_VALUE_SENTINEL if float(goal) < 0 else float(goal)
         await self._post_with_relogin(
             "/api/setObjState",
-            {"id": int(obj_id), "target": "eng", "value": float(goal)},
+            {"id": int(obj_id), "target": "eng", "value": value},
         )
 
     async def async_set_heating_mode(
@@ -360,10 +388,105 @@ def _safe_float(value: Any) -> float | None:
     return f
 
 
+def _setting_int(settings: dict, key: str) -> int | None:
+    value = _safe_float(settings.get(key))
+    return None if value is None else int(value)
+
+
+def _env_kind(env: dict) -> str:
+    """"temperature" / "humidity" / "pressure", the way the web UI decides."""
+    kind = (env.get("s") or {}).get(ENV_S_KIND)
+    if kind:
+        return str(kind)
+    if env.get("t") == LOCAL_T_HUMIDITY:
+        return "humidity"
+    if env.get("t") == LOCAL_T_PRESSURE:
+        return "pressure"
+    return "temperature"
+
+
 def _env_type(env: dict) -> str:
+    kind = _env_kind(env)
+    if kind == "humidity":
+        return "room_humidity"  # the cloud's name for it
+    if kind == "pressure":
+        return "pressure"
     sub = (env.get("s") or {}).get("p3001") or ""
     t = env.get("t")
     return _LOCAL_TYPE_TO_CLOUD.get((sub, t), "temperature")
+
+
+def env_controlled(env: dict) -> bool | None:
+    """The web UI's "controlled": False for a plain value; None when not said."""
+    flag = _setting_int(env.get("s") or {}, ENV_S_CONTROLLED)
+    return None if flag is None else flag != 0
+
+
+def _env_readonly(env: dict) -> bool:
+    controlled = env_controlled(env)
+    if controlled is not None:
+        return not controlled
+    # older snapshots without the flag: plain temperature probes
+    return env.get("t") == LOCAL_T_PROBE
+
+
+def env_active_curve(env: dict) -> int | None:
+    curve = _setting_int(env.get("s") or {}, ENV_S_CURVE)
+    return curve if curve is not None and curve > 0 else None
+
+
+def env_curve_supported(env: dict) -> bool:
+    support = _setting_int(env.get("s") or {}, ENV_S_CURVE_SUPPORT)
+    return support is not None and support > 0
+
+
+def eng_mode(eng: dict) -> int | None:
+    """-1 automatic / 0 off / 1 on (the cloud's numbers); None when not known."""
+    settings = eng.get("s") or {}
+    if ENG_S_GOAL not in settings:
+        return None
+    goal = _safe_float(settings.get(ENG_S_GOAL))
+    if goal is None or goal < 0:
+        return ENG_MODE_AUTO
+    return ENG_MODE_ON if goal > 0 else ENG_MODE_OFF
+
+
+def local_extras(obj_state: dict | None) -> dict[str, Any]:
+    """Facts only the controller knows, kept in data["_local"] for every source.
+
+    Also used on the burner poller's fresh getObjState, so entities that read
+    them (mode, curve and equipment selects) follow changes within seconds.
+    """
+    obj = obj_state or {}
+    envs = obj.get("envs") or []
+    controlled: dict[Any, bool] = {}
+    curves: dict[Any, int | None] = {}
+    for e in envs:
+        flag = env_controlled(e)
+        if flag is not None or e.get("t") == LOCAL_T_PROBE:
+            controlled[e.get("i")] = not _env_readonly(e)
+        if env_curve_supported(e):
+            curves[e.get("i")] = env_active_curve(e)
+    modes: dict[Any, int] = {}
+    valves: list[Any] = []
+    for g in obj.get("engs") or []:
+        mode = eng_mode(g)
+        if mode is not None:
+            modes[g.get("i")] = mode
+        if g.get("t") in LOCAL_VALVE_TYPES:
+            valves.append(g.get("i"))
+    return {
+        "env_controlled": controlled,
+        "env_curves": curves,
+        # names only: the points are of no use in HA
+        "curves": [
+            {"i": c.get("i"), "n": (c.get("n") or "").strip()}
+            for c in obj.get("curves") or []
+            if isinstance(c, dict)
+        ],
+        "eng_modes": modes,
+        "eng_valves": valves,
+    }
 
 
 def translate_local_to_cloud(
@@ -430,13 +553,15 @@ def translate_local_to_cloud(
                 # The controller's web UI takes the goal from settings p3008
                 # (sentinel = no manual goal, e.g. heating by curve). st.p4 is
                 # a 0/1 flag, not a temperature.
-                "target": _safe_float(settings.get("p3008")),
+                "target": _safe_float(settings.get(ENV_S_GOAL)),
                 "demand": bool(flags & 0x80),
                 "severity": sev,
                 "severityDesc": object_severity_text(sev, flags, KIND_ENV),
-                # Plain temperature probes (boiler room, return pipe) have
-                # nothing to control: no climate / water_heater for them.
-                "_readonly": e.get("t") == LOCAL_T_PROBE,
+                # heating by this curve (then there is no manual goal)
+                "curve": env_active_curve(e),
+                # Plain values (boiler room, return pipe probes) have nothing
+                # to control: no climate / water_heater for them.
+                "_readonly": _env_readonly(e),
             }
         )
 
@@ -451,6 +576,7 @@ def translate_local_to_cloud(
                 "type": "engine",
                 "name": (g.get("n") or "").strip(),
                 "turnedOn": bool(flags & 0x1),
+                "mode": eng_mode(g),  # same numbers as the cloud's "mode"
                 "severity": sev,
                 "severityDesc": object_severity_text(sev, flags),
             }
@@ -513,5 +639,6 @@ def translate_local_to_cloud(
             # its web UI shows "Поставить на охрану" unless this is true
             "securityArmed": obj.get("securityArmed"),
             "env_limits": env_limits,
+            **local_extras(obj),
         },
     }

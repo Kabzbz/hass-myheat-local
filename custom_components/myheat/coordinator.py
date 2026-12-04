@@ -23,6 +23,7 @@ from .local_api import (
     LocalApiError,
     MhLocalApiClient,
     describe_error,
+    local_extras,
     translate_local_to_cloud,
 )
 
@@ -130,6 +131,29 @@ class MhDataUpdateCoordinator(DataUpdateCoordinator[dict]):
     def local_cache_at(self) -> float:
         """time.monotonic() of the data in data["_local"]; 0 = stale/never."""
         return self._local_cache_at
+
+    def freshest_local(self) -> tuple[dict, float]:
+        """The controller's own facts (modes, curves, equipment modes), the
+        freshest known, with their time.monotonic().
+
+        The burner poller re-reads getObjState every few seconds; without it
+        (or while it fails) data["_local"] is used — in cloud mode that one
+        is refreshed every 10 minutes and right after a write.
+        """
+        burner = self.burner
+        obj = burner.fresh_obj_state() if burner is not None else None
+        if obj is not None and burner.last_obj_at >= self._local_cache_at:
+            return (
+                {
+                    "hMode": obj.get("hMode"),
+                    "sched": obj.get("sched"),
+                    "hModes": obj.get("hModes") or [],
+                    "scheds": obj.get("scheds") or [],
+                    **local_extras(obj),
+                },
+                burner.last_obj_at,
+            )
+        return ((self.data or {}).get("_local") or {}), self._local_cache_at
 
     async def _fetch_local(self) -> dict:
         """Read both /api/getState and /api/getObjState; return cloud-shaped dict.

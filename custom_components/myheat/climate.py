@@ -16,15 +16,21 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .api import (
-    ENV_TYPE_BOILER_TEMPERATURE,
-    ENV_TYPE_DHW_TEMPERATURE,
-    ENV_TYPE_HUMIDITY,
-)
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
 from .entity import MhEnvEntity
-
-WATER_HEATER_ENV_TYPES = (ENV_TYPE_BOILER_TEMPERATURE, ENV_TYPE_DHW_TEMPERATURE)
+from .envs import (
+    PLATFORM_CLIMATE,
+    WATER_HEATER_ENV_TYPES,  # noqa: F401  (kept for old imports)
+    async_remove_value_only,
+    envs_for,
+)
+from .modes import (
+    SCHEDULE_PREFIX,  # noqa: F401  (kept for old imports)
+    async_switch_mode,
+    current_mode,
+    mode_table,
+    positive_int,
+)
 
 # HA 2026.11 renamed the temperature members to native_* (the old names warn
 # and stop working in 2027.11); older HA, still supported, has only the old ones.
@@ -41,7 +47,9 @@ PRESET_TO_ID = {
     PRESET_SLEEP: 4,
 }
 
-SCHEDULE_PREFIX = "📅 "
+# The controller keeps half degrees (a goal of 22.5 °C set in the MyHeat app
+# stays 22.5); its own web UI offers whole degrees only.
+TARGET_STEP = 0.5
 
 
 async def async_setup_entry(
@@ -51,14 +59,11 @@ async def async_setup_entry(
 ) -> None:
     """Setup climate platform."""
     coordinator: MhDataUpdateCoordinator = entry.runtime_data
-
+    async_remove_value_only(hass, entry, "climate", coordinator.data)
     async_add_entities(
         [
             MhEnvClimate(coordinator, entry, env)
-            for env in coordinator.data.get("envs", [])
-            if env.get("type") not in WATER_HEATER_ENV_TYPES
-            and env.get("type") != ENV_TYPE_HUMIDITY
-            and not env.get("_readonly")
+            for env in envs_for(coordinator.data, PLATFORM_CLIMATE)
         ]
     )
 
@@ -78,12 +83,7 @@ def _temp_limits(env: dict) -> tuple[float, float]:
     return 5, 85
 
 
-def _positive_int(value) -> int | None:
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return None
-    return number if number > 0 else None
+_positive_int = positive_int  # kept for old imports
 
 
 class MhEnvClimate(MhEnvEntity, ClimateEntity):
@@ -93,7 +93,7 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
     )
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
-    _attr_target_temperature_step = 1.0
+    _attr_target_temperature_step = TARGET_STEP
     if _NATIVE:
         _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     else:
@@ -121,53 +121,30 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
     def extra_state_attributes(self):
         """Return additional state attributes."""
         e = self.get_env()
-        return {
+        attrs = {
             "env_type": e.get("type", ""),
             "env_id": self.env_id,
             "demand": e.get("demand", False),
             "severity": e.get("severity", 1),
             "severity_desc": e.get("severityDesc", ""),
         }
+        curve = self.active_curve_name()
+        if curve:
+            attrs["кривая"] = curve
+        return attrs
 
     # --- presets = the controller's heating modes and schedules ---
 
     def _controller_presets(self) -> dict[str, tuple[str, int]] | None:
         """{preset name: ("mode"|"schedule", id)}, or None if not known."""
-        local = (self.coordinator.data or {}).get("_local") or {}
-        modes = local.get("hModes") or []
-        schedules = local.get("scheds") or []
-        if not modes and not schedules:
-            return None
-        table: dict[str, tuple[str, int]] = {}
-        for m in modes:
-            name, obj_id = (m.get("n") or "").strip(), _positive_int(m.get("i"))
-            if name and obj_id:
-                table[name] = ("mode", obj_id)
-        for s in schedules:
-            name, obj_id = (s.get("n") or "").strip(), _positive_int(s.get("i"))
-            if name and obj_id:
-                table[SCHEDULE_PREFIX + name] = ("schedule", obj_id)
-        return table
+        return mode_table((self.coordinator.data or {}).get("_local"))
 
     def _update_presets(self) -> None:
         table = self._controller_presets()
         if table is not None:
-            local = (self.coordinator.data or {}).get("_local") or {}
-            h_mode = _positive_int(local.get("hMode"))
-            sched = _positive_int(local.get("sched"))
-            current = PRESET_NONE
-            # Same precedence as the controller's web UI: a manual mode wins.
-            for name, (kind, obj_id) in table.items():
-                if kind == "mode" and h_mode == obj_id:
-                    current = name
-                    break
-            else:
-                for name, (kind, obj_id) in table.items():
-                    if kind == "schedule" and h_mode is None and sched == obj_id:
-                        current = name
-                        break
+            local = (self.coordinator.data or {}).get("_local")
             self._attr_preset_modes = [PRESET_NONE, *table]
-            self._attr_preset_mode = current
+            self._attr_preset_mode = current_mode(local, table) or PRESET_NONE
         elif self.coordinator.local_enabled:
             # Controller list not loaded yet: never offer the fixed mapping
             # here — its ids may point at a different mode on this controller.
@@ -181,16 +158,12 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
         table = self._controller_presets()
         api = self.coordinator.api
         if preset_mode == PRESET_NONE:
-            await api.async_set_heating_mode(mode_id=0)
+            await async_switch_mode(api, None)
         elif table is not None:
             target = table.get(preset_mode)
             if target is None:
                 raise ServiceValidationError(f"Неизвестный режим: {preset_mode}")
-            kind, obj_id = target
-            if kind == "mode":
-                await api.async_set_heating_mode(mode_id=obj_id)
-            else:
-                await api.async_set_heating_mode(schedule_id=obj_id)
+            await async_switch_mode(api, target)
         elif not self.coordinator.local_enabled and preset_mode in PRESET_TO_ID:
             await api.async_set_heating_mode(mode_id=PRESET_TO_ID[preset_mode])
         else:
@@ -247,12 +220,14 @@ class MhEnvClimate(MhEnvEntity, ClimateEntity):
             )
             target = e.get("target")
             self._set_temperatures(e.get("value"), target)
+            # Heating by a curve has no manual goal, but the zone is on.
+            on = target is not None or self.active_curve() is not None
             self._attr_hvac_action = (
                 (HVACAction.HEATING if e.get("demand", False) else HVACAction.IDLE)
-                if target is not None
+                if on
                 else HVACAction.OFF
             )
-            self._attr_hvac_mode = HVACMode.HEAT if target is not None else HVACMode.OFF
+            self._attr_hvac_mode = HVACMode.HEAT if on else HVACMode.OFF
         self._update_presets()
 
     @callback

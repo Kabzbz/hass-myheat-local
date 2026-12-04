@@ -26,7 +26,13 @@ from homeassistant.components.climate import ClimateEntity  # noqa: E402
 from homeassistant.components.water_heater import WaterHeaterEntity  # noqa: E402
 from homeassistant.const import __version__ as ha_version  # noqa: E402
 
-from custom_components.myheat import climate, config_flow, water_heater  # noqa: E402,F401
+from custom_components.myheat import (  # noqa: E402,F401
+    climate,
+    config_flow,
+    select,
+    sensor,
+    water_heater,
+)
 
 
 def main() -> int:

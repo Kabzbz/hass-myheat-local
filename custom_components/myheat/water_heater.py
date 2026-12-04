@@ -12,11 +12,14 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .api import ENV_TYPE_BOILER_TEMPERATURE, ENV_TYPE_DHW_TEMPERATURE
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
 from .entity import MhEnvEntity
-
-WATER_HEATER_ENV_TYPES = (ENV_TYPE_BOILER_TEMPERATURE, ENV_TYPE_DHW_TEMPERATURE)
+from .envs import (
+    PLATFORM_WATER_HEATER,
+    WATER_HEATER_ENV_TYPES,  # noqa: F401  (kept for old imports)
+    async_remove_value_only,
+    envs_for,
+)
 
 OPERATION_MODE_ON = STATE_ON
 OPERATION_MODE_OFF = STATE_OFF
@@ -37,13 +40,11 @@ async def async_setup_entry(
 ) -> None:
     """Setup water_heater platform."""
     coordinator: MhDataUpdateCoordinator = entry.runtime_data
-
+    async_remove_value_only(hass, entry, "water_heater", coordinator.data)
     async_add_entities(
         [
             MhEnvWaterHeater(coordinator, entry, env)
-            for env in coordinator.data.get("envs", [])
-            if env.get("type") in WATER_HEATER_ENV_TYPES
-            and not env.get("_readonly")
+            for env in envs_for(coordinator.data, PLATFORM_WATER_HEATER)
         ]
     )
 

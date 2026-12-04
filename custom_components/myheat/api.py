@@ -23,6 +23,12 @@ ENV_TYPE_BOILER_TEMPERATURE = "boiler_temperature"
 ENV_TYPE_DHW_TEMPERATURE = "dhw_temperature"
 ENV_TYPE_FLOOR_TEMPERATURE = "floor_temperature"  # added in upstream 0.8.0
 ENV_TYPE_HUMIDITY = "humidity"  # added in upstream 0.10.0
+ENV_TYPE_ROOM_HUMIDITY = "room_humidity"  # what the cloud really sends (vooon #239)
+ENV_TYPE_OUTDOOR_TEMPERATURE = "outdoor_temperature"
+ENV_TYPE_CIRCUIT_PRESSURE = "circuit_pressure"
+ENV_TYPE_PRESSURE = "pressure"
+HUMIDITY_ENV_TYPES = (ENV_TYPE_HUMIDITY, ENV_TYPE_ROOM_HUMIDITY)
+PRESSURE_ENV_TYPES = (ENV_TYPE_CIRCUIT_PRESSURE, ENV_TYPE_PRESSURE)
 
 # Env types that should be exposed as Climate entities (vs. Water Heater).
 CLIMATE_ENV_TYPES = (

@@ -256,6 +256,28 @@ class MhEnvEntity(MhEntity):
         limits = (local.get("env_limits") or {}).get(self.env_id)
         return tuple(limits) if limits else None
 
+    def active_curve(self) -> int | None:
+        """Id of the heating curve this zone follows now; None = no curve.
+
+        Locally read data says it itself; the cloud does not, then the
+        controller's last known answer is used.
+        """
+        env = self.get_env()
+        if "curve" in env:
+            return env.get("curve")
+        local, _ = self.coordinator.freshest_local()
+        return (local.get("env_curves") or {}).get(self.env_id)
+
+    def active_curve_name(self) -> str | None:
+        curve = self.active_curve()
+        if curve is None:
+            return None
+        local, _ = self.coordinator.freshest_local()
+        for c in local.get("curves") or []:
+            if c.get("i") == curve and c.get("n"):
+                return c["n"]
+        return f"Кривая № {curve}"
+
     def get_env(self) -> dict:
         """Return env state data"""
         if not self.coordinator.data or not self.coordinator.data.get("dataActual", False):

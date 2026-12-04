@@ -4,10 +4,10 @@ from itertools import chain
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import PERCENTAGE, UnitOfPressure, UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .api import ENV_TYPE_HUMIDITY
+from .api import ENV_TYPE_HUMIDITY, HUMIDITY_ENV_TYPES, PRESSURE_ENV_TYPES  # noqa: F401
 from .burner import burner_counter_sensors
 from .const import SOURCE_CLOUD, SOURCE_LOCAL, SOURCE_OFFLINE
 from .local_api import device_flag_reasons
@@ -22,6 +22,7 @@ async def async_setup_entry(
 ) -> None:
     """Setup sensor platform."""
     coordinator: MhDataUpdateCoordinator = entry.runtime_data
+    added: set = set()  # env ids that have an MhAdditionalTempSensor
 
     extras: list = [MhActiveSourceSensor(coordinator, entry)]
     if coordinator.local_enabled:
@@ -57,20 +58,46 @@ async def async_setup_entry(
             MhEngStateSensor(coordinator, entry, eng)
             for eng in coordinator.data.get("engs", [])
         ),
-        # Selection and unique_id must stay exactly as before: this covers
-        # DHW, floor, humidity and any other numeric env, and changing it
-        # would orphan existing entities.
-        (
-            MhAdditionalTempSensor(coordinator, entry, env)
-            for env in coordinator.data.get("envs", [])
-            if env.get("type") not in ["room_temperature", "circuit_temperature", "boiler_temperature", "temperature"]
-            and isinstance(env.get("value"), (int, float))
-        ),
+        _new_additional_sensors(coordinator, entry, added),
         # after the heater entities, so the boiler device already exists
         burner_counter_sensors(coordinator, entry, stable_device_key(entry)),
     )
 
     async_add_entities(entities)
+
+    @callback
+    def _add_late_sensors() -> None:
+        # A probe that was offline when HA started has no value then and got
+        # no sensor; it appears as soon as the controller reports it again.
+        if late := _new_additional_sensors(coordinator, entry, added):
+            async_add_entities(late)
+
+    entry.async_on_unload(coordinator.async_add_listener(_add_late_sensors))
+
+
+MAIN_ENV_TYPES = ("room_temperature", "circuit_temperature", "boiler_temperature", "temperature")
+
+
+def _new_additional_sensors(coordinator, entry, added: set) -> list:
+    """Sensors for the other numeric envs (DHW, floor, probes, humidity,
+    pressure...) not created yet.
+
+    Selection and unique_id must stay exactly as before; an env without a
+    value (DHW without a probe) gets none, or it would be «unknown» forever.
+    """
+    new = []
+    for env in (coordinator.data or {}).get("envs", []):
+        env_id = env.get("id")
+        if (
+            env_id in added
+            or env.get("type") in MAIN_ENV_TYPES
+            or isinstance(env.get("value"), bool)
+            or not isinstance(env.get("value"), (int, float))
+        ):
+            continue
+        added.add(env_id)
+        new.append(MhAdditionalTempSensor(coordinator, entry, env))
+    return new
 
 
 class MhWeatherTempSensor(MhEntity, SensorEntity):
@@ -280,11 +307,15 @@ class MhAdditionalTempSensor(MhEnvEntity, SensorEntity):
     ):
         super().__init__(coordinator, config_entry, env)
         self.env_type = env.get("type", "unknown")
-        # Humidity envs used to be reported as °C. Everything else stays °C.
-        if self.env_type == ENV_TYPE_HUMIDITY:
+        # Humidity and pressure envs used to be reported as °C.
+        if self.env_type in HUMIDITY_ENV_TYPES:
             self._attr_device_class = SensorDeviceClass.HUMIDITY
             self._attr_native_unit_of_measurement = PERCENTAGE
             self._attr_icon = "mdi:water-percent"
+        elif self.env_type in PRESSURE_ENV_TYPES:
+            self._attr_device_class = SensorDeviceClass.PRESSURE
+            self._attr_native_unit_of_measurement = UnitOfPressure.BAR
+            self._attr_icon = "mdi:gauge"
 
     @property
     def name(self) -> str:
@@ -295,6 +326,9 @@ class MhAdditionalTempSensor(MhEnvEntity, SensorEntity):
             "return_temperature": "Обратка",
             "flow_temperature": "Подача",
             "humidity": "Влажность",
+            "room_humidity": "Влажность",
+            "circuit_pressure": "Давление",
+            "pressure": "Давление",
             "unknown": "Датчик"
         }
         type_name = type_map.get(self.env_type, self.env_type.replace("_", " ").title())
