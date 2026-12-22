@@ -75,6 +75,7 @@ def mock_local_obj(aioclient_mock, obj):
     aioclient_mock.post(f"{BASE}/api/login", json={"status": True}, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getState", json=LOCAL_STATE, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getObjState", json=obj, headers=JSON)
+    aioclient_mock.post(f"{BASE}/api/getSensors", json=[], headers=JSON)
 
 
 # --- 1. gas from modulation: the formula --------------------------------------

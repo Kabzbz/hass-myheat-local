@@ -27,11 +27,17 @@ from homeassistant.components.water_heater import WaterHeaterEntity  # noqa: E40
 from homeassistant.const import __version__ as ha_version  # noqa: E402
 
 from custom_components.myheat import (  # noqa: E402,F401
+    binary_sensor,
     climate,
     config_flow,
+    curves,
+    diagnostics,
+    inputs,
+    issues,
     select,
     sensor,
     water_heater,
+    writes,
 )
 
 

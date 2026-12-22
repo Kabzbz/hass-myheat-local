@@ -57,4 +57,10 @@ async def async_get_config_entry_diagnostics(
             "last_update_success": burner.last_update_success,
             "data": async_redact_data(burner.data or {}, TO_REDACT),
         },
+        "outdoor_temp": coordinator.outdoor_temp,
+        "inputs": None if coordinator.inputs is None else coordinator.inputs.data,
+        # False = /api/login refused, the controller is read without a login
+        "local_login_accepted": None
+        if coordinator.local_api is None
+        else coordinator.local_api.login_accepted,
     }

@@ -11,6 +11,8 @@ The device is slow (multi-second stalls) and occasionally drops sessions, so:
 - generous timeout (default 30 s)
 - single in-flight request (asyncio.Lock)
 - transparent re-login on auth failure or login-page response
+- some controllers answer 401 to /api/login itself: HTTP Digest is tried with
+  the same login and password, then the data is read without a login
 
 A translator is provided to map the local JSON shape to the cloud
 ``getDeviceInfo`` shape so that the existing entities can consume it
@@ -21,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from typing import Any
 
 import aiohttp
@@ -90,6 +94,11 @@ ALARM_FLAGS_TRIGGERED = 0x01F0
 DEVICE_FLAG_POWER_LOST = 0x02
 DEVICE_FLAG_BATTERY = 0x04
 DEVICE_FLAG_SIM_LOW = 0x10
+
+# Discrete sensors of /api/getSensors (dry contact, leak, smoke, motion...): the
+# controller's web UI shows "СРАБОТКА" for a value above 0 and "НОРМА" otherwise.
+# 205 = the DIO inputs of a real controller.
+DISCRETE_SENSOR_TYPES = (204, 205, 207, 210, 211, 212, 213)
 
 KIND_BOILER = "boiler"
 KIND_ENV = "env"
@@ -187,6 +196,10 @@ def describe_error(err: BaseException) -> str:
 class LocalApiError(Exception):
     """Generic local-API failure (network/HTTP/parse)."""
 
+    def __init__(self, *args, status: int | None = None) -> None:
+        super().__init__(*args)
+        self.status = status  # HTTP status of the answer, if there was one
+
 
 class LocalAuthError(LocalApiError):
     """Login was rejected or session is unrecoverable."""
@@ -223,6 +236,12 @@ class MhLocalApiClient:
         self._lock = asyncio.Lock()
         self._authenticated = False
         self._sid: str | None = None  # value of SESSION_COOKIE
+        self._digest = None  # aiohttp middleware, only if the controller wants it
+        # False: /api/login is refused and the data is read without a login
+        self.login_accepted = True
+        self._no_login_logged = False
+        # time.monotonic() since the controller keeps refusing us; None = it doesn't
+        self.auth_failed_since: float | None = None
 
     @property
     def host(self) -> str:
@@ -237,21 +256,68 @@ class MhLocalApiClient:
     def _headers(self) -> dict[str, str] | None:
         return {"Cookie": f"{SESSION_COOKIE}={self._sid}"} if self._sid else None
 
-    async def async_login(self) -> None:
-        url = f"{self._base}/api/login"
-        self._sid = None
+    def _extra(self) -> dict[str, Any]:
+        """Request arguments needed only by controllers with HTTP Digest."""
+        return {"middlewares": (self._digest,)} if self._digest is not None else {}
+
+    async def _post_login(self) -> tuple[int, Any, str]:
+        """(HTTP status, JSON answer, WWW-Authenticate) of one login request."""
         try:
             async with self._session.post(
-                url,
+                f"{self._base}/api/login",
                 json={"login": self._login, "pswd": self._password},
                 timeout=self._timeout,
+                **self._extra(),
             ) as resp:
                 if resp.status != 200:
-                    raise LocalApiError(f"login HTTP {resp.status}")
+                    return resp.status, None, resp.headers.get("WWW-Authenticate") or ""
                 data = await resp.json(content_type=None)
                 self._remember_sid(resp)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                return resp.status, data, ""
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise LocalApiError(f"login failed: {describe_error(err)}") from err
+
+    async def _post_login_digest(self) -> tuple[int, Any]:
+        """The same login over HTTP Digest; stays on for the data if it worked."""
+        # aiohttp has it since 3.12; older HA goes on without it
+        middleware = getattr(aiohttp, "DigestAuthMiddleware", None)
+        if middleware is None:
+            return 401, None
+        self._digest = middleware(self._login, self._password)
+        try:
+            status, data, _ = await self._post_login()
+        except LocalApiError as err:  # e.g. a challenge without a nonce
+            _LOGGER.debug("digest login failed: %s", describe_error(err))
+            status, data = 401, None
+        if status != 200:
+            self._digest = None
+        return status, data
+
+    async def async_login(self) -> None:
+        self._sid = None
+        self._digest = None
+        self.login_accepted = True
+        status, data, challenge = await self._post_login()
+        if status == 401 and challenge.lower().startswith("digest"):
+            status, data = await self._post_login_digest()
+        if status == 401:
+            # Seen on MyHeat Smart: /api/login refuses even the right password,
+            # while the data requests are answered without any login. If they are
+            # not, the request itself fails with 401 and says so.
+            self.login_accepted = False
+            self._authenticated = True
+            if not self._no_login_logged:
+                self._no_login_logged = True
+                _LOGGER.info(
+                    "MyHeat controller %s refuses /api/login (HTTP 401), "
+                    "reading it without a login",
+                    self._base,
+                )
+            return
+        if status == 403:
+            raise LocalAuthError("login HTTP 403", status=status)
+        if status != 200:
+            raise LocalApiError(f"login HTTP {status}", status=status)
 
         if not isinstance(data, dict) or not data.get("status"):
             raise LocalAuthError("controller rejected credentials")
@@ -266,13 +332,19 @@ class MhLocalApiClient:
         url = f"{self._base}{path}"
         try:
             async with self._session.post(
-                url, json=payload or {}, timeout=self._timeout, headers=self._headers()
+                url,
+                json=payload or {},
+                timeout=self._timeout,
+                headers=self._headers(),
+                **self._extra(),
             ) as resp:
                 self._remember_sid(resp)
                 if resp.status in (401, 403):
-                    raise LocalAuthError(f"unauthorized HTTP {resp.status}")
+                    raise LocalAuthError(
+                        f"unauthorized HTTP {resp.status}", status=resp.status
+                    )
                 if resp.status != 200:
-                    raise LocalApiError(f"{path} HTTP {resp.status}")
+                    raise LocalApiError(f"{path} HTTP {resp.status}", status=resp.status)
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 if "json" not in ctype:
                     text = await resp.text()
@@ -280,20 +352,34 @@ class MhLocalApiClient:
                         raise LocalAuthError("got login page — session expired")
                     raise LocalApiError(f"{path}: unexpected content-type {ctype}")
                 return await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise LocalApiError(f"{path}: {describe_error(err)}") from err
 
     async def _post_with_relogin(self, path: str, payload: dict | None = None) -> Any:
         async with self._lock:
-            if not self._authenticated:
-                await self.async_login()
+            try:
+                result = await self._post_or_relogin(path, payload)
+            except LocalAuthError:
+                if self.auth_failed_since is None:
+                    self.auth_failed_since = time.monotonic()
+                raise
+            self.auth_failed_since = None
+            return result
+
+    async def _post_or_relogin(self, path: str, payload: dict | None) -> Any:
+        if not self._authenticated:
+            await self.async_login()
+        try:
+            return await self._post(path, payload)
+        except LocalAuthError:
+            _LOGGER.debug("Local session expired on %s — relogin", path)
+            self._authenticated = False
+            await self.async_login()
             try:
                 return await self._post(path, payload)
             except LocalAuthError:
-                _LOGGER.debug("Local session expired on %s — relogin", path)
-                self._authenticated = False
-                await self.async_login()
-                return await self._post(path, payload)
+                self._authenticated = False  # a full login again next time
+                raise
 
     # --- read methods ---
 
@@ -388,6 +474,15 @@ def _safe_float(value: Any) -> float | None:
     return f
 
 
+def as_number(value: Any) -> float | None:
+    """A finite number or None. The cloud sends some numbers as text
+    ("weatherTemp": "10.8")."""
+    if isinstance(value, bool):
+        return None
+    number = _safe_float(value)
+    return number if number is not None and math.isfinite(number) else None
+
+
 def _setting_int(settings: dict, key: str) -> int | None:
     value = _safe_float(settings.get(key))
     return None if value is None else int(value)
@@ -451,6 +546,45 @@ def eng_mode(eng: dict) -> int | None:
     return ENG_MODE_ON if goal > 0 else ENG_MODE_OFF
 
 
+def env_goal(env: dict) -> float | None:
+    """The manual goal; None = off, or heating by a curve."""
+    return _safe_float((env.get("s") or {}).get(ENV_S_GOAL))
+
+
+def curve_points(flat: Any) -> list[list[float]]:
+    """[[outdoor °C, supply °C], ...] by outdoor temperature, from the
+    controller's flat list "outdoor, supply, outdoor, supply, ..."."""
+    if not isinstance(flat, (list, tuple)):
+        return []
+    points = []
+    for x, y in zip(flat[::2], flat[1::2]):
+        outdoor, supply = as_number(x), as_number(y)
+        if outdoor is not None and supply is not None:
+            points.append([outdoor, supply])
+    return sorted(points)
+
+
+def discrete_inputs(sensors: Any) -> dict[Any, dict[str, Any]]:
+    """{id: {"name", "type", "on"}} of the discrete sensors in getSensors.
+
+    The hardware id is left out on purpose: nothing needs it, and it would end
+    up in diagnostics. "on" is None while the controller has no value.
+    """
+    found: dict[Any, dict[str, Any]] = {}
+    for s in sensors if isinstance(sensors, list) else []:
+        if not isinstance(s, dict) or s.get("type") not in DISCRETE_SENSOR_TYPES:
+            continue
+        if s.get("id") is None:
+            continue
+        value = _safe_float(s.get("value"))
+        found[s["id"]] = {
+            "name": str(s.get("name") or "").strip(),
+            "type": s["type"],
+            "on": None if value is None else value > 0,
+        }
+    return found
+
+
 def local_extras(obj_state: dict | None) -> dict[str, Any]:
     """Facts only the controller knows, kept in data["_local"] for every source.
 
@@ -478,9 +612,12 @@ def local_extras(obj_state: dict | None) -> dict[str, Any]:
     return {
         "env_controlled": controlled,
         "env_curves": curves,
-        # names only: the points are of no use in HA
         "curves": [
-            {"i": c.get("i"), "n": (c.get("n") or "").strip()}
+            {
+                "i": c.get("i"),
+                "n": (c.get("n") or "").strip(),
+                "d": curve_points(c.get("d")),
+            }
             for c in obj.get("curves") or []
             if isinstance(c, dict)
         ],

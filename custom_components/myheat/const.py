@@ -10,7 +10,7 @@ from homeassistant.const import Platform
 NAME = "MyHeat.net"
 DOMAIN = "myheat"
 DOMAIN_DATA = f"{DOMAIN}_data"
-VERSION = "10.09"
+VERSION = "10.10"
 
 ATTRIBUTION = "https://myheat.net"
 MANUFACTURER = "https://myheat.net"
@@ -34,6 +34,8 @@ CONF_GAS_RATE = "gas_rate"  # m³/h while the burner runs; 0 = no gas estimate
 # When both are set, gas is counted from the modulation; 0 = not set.
 CONF_GAS_RATE_MIN = "gas_rate_min"
 CONF_GAS_RATE_MAX = "gas_rate_max"
+# Wanted room temperature, °C, for the curve advice; 0 = the room thermostat's goal
+CONF_ROOM_TARGET = "room_target"
 
 # Stable per-device key used as basis for entity unique_id (survives entry re-create).
 # For cloud entries it equals str(device_id); for local-only entries — f"local_{serial}".

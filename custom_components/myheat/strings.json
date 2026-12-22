@@ -72,13 +72,15 @@
           "burner_poll_interval": "Burner poll interval (accurate run time)",
           "gas_rate": "Average gas flow while the burner runs",
           "gas_rate_min": "Gas flow at minimum power (0 % modulation)",
-          "gas_rate_max": "Gas flow at full power (100 % modulation)"
+          "gas_rate_max": "Gas flow at full power (100 % modulation)",
+          "room_target": "Желаемая температура в доме (для совета по кривой)"
         },
         "data_description": {
           "cloud_timeout": "How long to wait for the MyHeat cloud before using the controller. Too short: the source flips to local on every slow answer, and modulation is lost meanwhile.",
           "gas_rate": "Gas = burner time × this flow. Used when the range below is not set, and while modulation is unknown. Empty = no gas estimate.",
           "gas_rate_min": "From the boiler manual (Protherm Gepard 24: 1.05). With both minimum and maximum set, gas follows the burner modulation from the MyHeat cloud.",
-          "gas_rate_max": "From the boiler manual (Protherm Gepard 24: 2.80). Only the cloud reports modulation: without it the average flow is used, or the middle of the range if that is empty."
+          "gas_rate_max": "From the boiler manual (Protherm Gepard 24: 2.80). Only the cloud reports modulation: without it the average flow is used, or the middle of the range if that is empty.",
+          "room_target": "Совет «кривая выше / ниже» сравнивает с ней температуру помещения. Пусто — берётся цель термостата помещения. На отопление эта настройка не влияет."
         }
       }
     },
@@ -103,6 +105,16 @@
           "local": "Локально",
           "offline": "Оффлайн"
         }
+      },
+      "curve_advice": {
+        "state": {
+          "raise": "Выбрать кривую выше",
+          "lower": "Выбрать кривую ниже",
+          "ok": "Кривая подходит",
+          "collecting": "Собирает данные",
+          "no_curve": "Кривая не выбрана",
+          "no_target": "Не задана желаемая температура"
+        }
       }
     },
     "water_heater": {
@@ -120,6 +132,24 @@
           }
         }
       }
+    }
+  },
+  "issues": {
+    "cloud_unreachable": {
+      "title": "{name}: облако MyHeat не отвечает",
+      "description": "Облако не отвечает с {since}. Проверьте интернет в Home Assistant и сайт my.myheat.net. Если включено локальное подключение, данные идут прямо с контроллера, но без модуляции и погоды. Сообщение исчезнет само, когда облако ответит."
+    },
+    "cloud_no_data": {
+      "title": "{name}: контроллер не выходит в облако",
+      "description": "Облако MyHeat отвечает, но с {since} не получает данных от контроллера. Проверьте интернет контроллера (Wi-Fi, SIM-карту, роутер) и его питание. Сообщение исчезнет само, когда данные пойдут."
+    },
+    "local_login_refused": {
+      "title": "{name}: контроллер не пускает по логину и паролю",
+      "description": "Контроллер отвечает в локальной сети, но больше 10 минут отказывает во входе. Проверьте локальный логин и пароль: Настройки → Устройства и службы → MyHeat → Настроить. Сообщение исчезнет само после успешного входа."
+    },
+    "sim_balance_low": {
+      "title": "{name}: заканчивается баланс SIM-карты",
+      "description": "Контроллер сообщает о низком балансе SIM-карты (сейчас: {balance}). Без денег на SIM он не сможет выйти в облако по GSM и прислать СМС. Пополните баланс — сообщение исчезнет само."
     }
   }
 }

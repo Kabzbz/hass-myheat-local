@@ -147,6 +147,7 @@ async def test_cookie_reaches_the_controller_by_ip(hass, aioclient_mock):
                         cookies={SESSION_COOKIE: "abc"})
     aioclient_mock.post(f"{BASE}/api/getState", json=LOCAL_STATE, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getObjState", json=LOCAL_OBJ, headers=JSON)
+    aioclient_mock.post(f"{BASE}/api/getSensors", json=[], headers=JSON)
     await setup(hass, local_data())
     data_calls = [c for c in aioclient_mock.mock_calls if "/api/get" in str(c[1])]
     assert data_calls

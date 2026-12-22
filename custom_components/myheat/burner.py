@@ -79,7 +79,7 @@ CYCLING_WINDOW_SECONDS = 3600
 
 # per-step deltas of a sample; zero in a sample repeated after a miss
 _DELTA_KEYS = (
-    "on_seconds", "ch_seconds", "dhw_seconds",
+    "step_seconds", "on_seconds", "ch_seconds", "dhw_seconds",
     "gas_m3", "gas_ch_m3", "gas_dhw_m3",
     "ignitions", "dhw_starts",
 )
@@ -290,13 +290,14 @@ class MhBurnerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
         seconds = [0.0, 0.0, 0.0]
+        step_seconds = 0.0
         step_ok = (
             self._prev_t is not None
             and self._prev is not None
             and now - self._prev_t <= self._interval * MAX_GAP_INTERVALS
         )
         if step_ok:
-            dt = now - self._prev_t
+            dt = step_seconds = now - self._prev_t
             # Trapezoid: each end that was "on" contributes half the step,
             # so a transition costs at most ±interval/2 of error.
             seconds = [dt * (int(p) + int(c)) / 2 for p, c in zip(self._prev, cur)]
@@ -321,6 +322,8 @@ class MhBurnerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "power_lost": bool(device_flags & DEVICE_FLAG_POWER_LOST),
             "battery_replace": bool(device_flags & DEVICE_FLAG_BATTERY),
             "seq": self._seq,
+            # time covered by this step; 0 after a gap (nothing is counted then)
+            "step_seconds": step_seconds,
             "on_seconds": seconds[0],
             "ch_seconds": seconds[1],
             "dhw_seconds": seconds[2],

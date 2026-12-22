@@ -10,6 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import ENV_TYPE_HUMIDITY, HUMIDITY_ENV_TYPES, PRESSURE_ENV_TYPES  # noqa: F401
 from .burner import burner_counter_sensors
 from .const import SOURCE_CLOUD, SOURCE_LOCAL, SOURCE_OFFLINE
+from .curves import gas_degree_day_sensors, new_curve_sensors
 from .local_api import device_flag_reasons
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
 from .entity import MhEntity, MhHeaterEntity, MhEnvEntity, MhEngEntity, stable_device_key
@@ -23,6 +24,7 @@ async def async_setup_entry(
     """Setup sensor platform."""
     coordinator: MhDataUpdateCoordinator = entry.runtime_data
     added: set = set()  # env ids that have an MhAdditionalTempSensor
+    with_curve: set = set()  # env ids that have the curve sensors
 
     extras: list = [MhActiveSourceSensor(coordinator, entry)]
     if coordinator.local_enabled:
@@ -61,6 +63,8 @@ async def async_setup_entry(
         _new_additional_sensors(coordinator, entry, added),
         # after the heater entities, so the boiler device already exists
         burner_counter_sensors(coordinator, entry, stable_device_key(entry)),
+        gas_degree_day_sensors(coordinator, entry, stable_device_key(entry)),
+        new_curve_sensors(coordinator, entry, with_curve),
     )
 
     async_add_entities(entities)
@@ -69,7 +73,10 @@ async def async_setup_entry(
     def _add_late_sensors() -> None:
         # A probe that was offline when HA started has no value then and got
         # no sensor; it appears as soon as the controller reports it again.
-        if late := _new_additional_sensors(coordinator, entry, added):
+        # The same for the curves, which only the controller knows.
+        late = _new_additional_sensors(coordinator, entry, added)
+        late += new_curve_sensors(coordinator, entry, with_curve)
+        if late:
             async_add_entities(late)
 
     entry.async_on_unload(coordinator.async_add_listener(_add_late_sensors))

@@ -10,6 +10,7 @@ from .burner import burner_binary_sensors
 from .const import SOURCE_CLOUD
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
 from .entity import MhEngEntity, MhEntity, MhEnvEntity, MhHeaterEntity, stable_device_key
+from .inputs import async_setup_inputs
 
 
 async def async_setup_entry(
@@ -67,6 +68,7 @@ async def async_setup_entry(
     )
 
     async_add_entities(entities)
+    async_setup_inputs(coordinator, entry, stable_device_key(entry), async_add_entities)
 
 
 class MhDataActualBinarySensor(MhEntity, BinarySensorEntity):

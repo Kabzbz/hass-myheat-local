@@ -1,12 +1,13 @@
 from datetime import timedelta
 import logging
 import time
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import MhApiClient, RPCError
+from .api import ENV_TYPE_OUTDOOR_TEMPERATURE, MhApiClient, RPCError
 from .const import (  # noqa: F401
     CONF_LOCAL_ENABLED,
     CONF_LOCAL_ONLY,
@@ -19,9 +20,11 @@ from .const import (  # noqa: F401
     SOURCE_LOCAL,
     SOURCE_OFFLINE,
 )
+from .issues import CLOUD_DOWN, CLOUD_NO_DATA, MhIssues
 from .local_api import (
     LocalApiError,
     MhLocalApiClient,
+    as_number,
     describe_error,
     local_extras,
     translate_local_to_cloud,
@@ -40,6 +43,10 @@ LOCAL_STATE_REFRESH_SECONDS = 600  # 10 minutes
 # network trouble; after this many such answers in a row (~5 min) HA asks
 # the user to re-enter the key. Polling (and the local fallback) continue.
 CLOUD_REFUSALS_BEFORE_REAUTH = 10
+
+# Only the cloud knows the weather. The last value is good for a while after the
+# source switches to the controller: it changes slowly.
+OUTDOOR_KEEP_SECONDS = 3 * 3600
 
 type MhConfigEntry = ConfigEntry[MhDataUpdateCoordinator]
 
@@ -82,6 +89,11 @@ class MhDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         self._local_cache_at: float = 0.0
         # Fast local burner poller (burner.MhBurnerCoordinator), set in __init__.py
         self.burner = None
+        # Discrete inputs (inputs.MhInputsCoordinator), set in __init__.py
+        self.inputs = None
+        self.issues = MhIssues(hass, entry, local_client)
+        self._outdoor: float | None = None
+        self._outdoor_at = 0.0
         self._force_local_read = False
         # consecutive cloud refusals (err != 0) -> ask the user for a new key
         self._cloud_refusals = 0
@@ -126,6 +138,28 @@ class MhDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         obj = self.burner.fresh_obj_state() if self.burner is not None else None
         obj = obj or (self.data or {}).get("_local") or {}
         return int(obj.get("deviceFlags") or 0)
+
+    @property
+    def outdoor_temp(self) -> float | None:
+        """Outdoor temperature, the last one known if it is not too old."""
+        if time.monotonic() - self._outdoor_at > OUTDOOR_KEEP_SECONDS:
+            return None
+        return self._outdoor
+
+    def _note_outdoor(self, data: dict) -> None:
+        value: Any = data.get("weatherTemp")
+        if value is None:
+            value = next(
+                (
+                    e.get("value")
+                    for e in data.get("envs") or []
+                    if e.get("type") == ENV_TYPE_OUTDOOR_TEMPERATURE
+                ),
+                None,
+            )
+        outdoor = as_number(value)
+        if outdoor is not None:
+            self._outdoor, self._outdoor_at = outdoor, time.monotonic()
 
     @property
     def local_cache_at(self) -> float:
@@ -294,6 +328,21 @@ class MhDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         return data
 
     async def _async_update_data(self) -> dict:
+        """One poll, then the lasting problems for HA's Repairs.
+
+        Checked here and not in a listener: HA stops calling listeners after
+        the first failure in a row, which is when the problems last.
+        """
+        try:
+            data = await self._async_poll()
+            self._note_outdoor(data)
+            return data
+        finally:
+            local = self._local_cache or {}
+            balance = local.get("gsmBalance")
+            self.issues.check(self.device_flags, balance)
+
+    async def _async_poll(self) -> dict:
         """Update via cloud first; fall back to local if enabled."""
         if self._local_only:
             try:
@@ -319,8 +368,11 @@ class MhDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                 # the client has already warned (once per outage) with the reason
                 _LOGGER.debug("cloud poll failed: %s", describe_error(err))
                 self._note_cloud_refusal(err)
+                # a refused key has its own dialog in HA (re-authentication)
+                self.issues.note_cloud(None if isinstance(err, RPCError) else CLOUD_DOWN)
             else:
                 self._cloud_refusals = 0
+                self.issues.note_cloud(None if data.get("dataActual") else CLOUD_NO_DATA)
                 if data.get("dataActual") or not can_use_local:
                     return await self._use_cloud(data)
                 # The cloud answers but has heard nothing from the controller

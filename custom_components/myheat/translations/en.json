@@ -72,13 +72,15 @@
           "burner_poll_interval": "Burner poll interval (accurate run time)",
           "gas_rate": "Average gas flow while the burner runs",
           "gas_rate_min": "Gas flow at minimum power (0 % modulation)",
-          "gas_rate_max": "Gas flow at full power (100 % modulation)"
+          "gas_rate_max": "Gas flow at full power (100 % modulation)",
+          "room_target": "Wanted room temperature (for the curve advice)"
         },
         "data_description": {
           "cloud_timeout": "How long to wait for the MyHeat cloud before using the controller. Too short: the source flips to local on every slow answer, and modulation is lost meanwhile.",
           "gas_rate": "Gas = burner time × this flow. Used when the range below is not set, and while modulation is unknown. Empty = no gas estimate.",
           "gas_rate_min": "From the boiler manual (Protherm Gepard 24: 1.05). With both minimum and maximum set, gas follows the burner modulation from the MyHeat cloud.",
-          "gas_rate_max": "From the boiler manual (Protherm Gepard 24: 2.80). Only the cloud reports modulation: without it the average flow is used, or the middle of the range if that is empty."
+          "gas_rate_max": "From the boiler manual (Protherm Gepard 24: 2.80). Only the cloud reports modulation: without it the average flow is used, or the middle of the range if that is empty.",
+          "room_target": "The advice \"warmer / cooler curve\" compares the room with it. Empty = the room thermostat's goal is used. Does not affect the heating."
         }
       }
     },
@@ -97,6 +99,16 @@
           "local": "Local",
           "offline": "Offline"
         }
+      },
+      "curve_advice": {
+        "state": {
+          "raise": "Choose a warmer curve",
+          "lower": "Choose a cooler curve",
+          "ok": "The curve fits",
+          "collecting": "Collecting data",
+          "no_curve": "No curve selected",
+          "no_target": "No wanted temperature set"
+        }
       }
     },
     "water_heater": {
@@ -114,6 +126,24 @@
           }
         }
       }
+    }
+  },
+  "issues": {
+    "cloud_unreachable": {
+      "title": "{name}: the MyHeat cloud does not answer",
+      "description": "The cloud has not answered since {since}. Check the internet connection of Home Assistant and my.myheat.net. With the local connection enabled the data comes straight from the controller, without modulation and weather. This message goes away once the cloud answers."
+    },
+    "cloud_no_data": {
+      "title": "{name}: the controller does not reach the cloud",
+      "description": "The MyHeat cloud answers but has had no data from the controller since {since}. Check the controller's internet connection (Wi-Fi, SIM card, router) and its power. This message goes away once data arrives."
+    },
+    "local_login_refused": {
+      "title": "{name}: the controller refuses the login and password",
+      "description": "The controller answers on the local network but has refused the login for more than 10 minutes. Check the local login and password: Settings → Devices & services → MyHeat → Configure. This message goes away after a successful login."
+    },
+    "sim_balance_low": {
+      "title": "{name}: the SIM card balance is running out",
+      "description": "The controller reports a low SIM card balance (now: {balance}). Without it the controller cannot reach the cloud over GSM or send text messages. Top it up and this message goes away."
     }
   }
 }

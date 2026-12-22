@@ -40,6 +40,7 @@ from .const import (
     CONF_LOCAL_PROTOCOL,
     CONF_LOCAL_TIMEOUT,
     CONF_NAME,
+    CONF_ROOM_TARGET,
     CONF_USERNAME,
     DEFAULT_BURNER_POLL_INTERVAL,
     DEFAULT_CLOUD_TIMEOUT,
@@ -78,6 +79,14 @@ def _seconds(minimum: int, maximum: int, unit: str) -> NumberSelector:
     )
 
 
+def _room_temperature() -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=0, max=30, step=0.5, mode=NumberSelectorMode.BOX, unit_of_measurement="°C"
+        )
+    )
+
+
 def _gas_flow(unit: str) -> NumberSelector:
     return NumberSelector(
         NumberSelectorConfig(
@@ -110,15 +119,16 @@ async def _check_local(hass: HomeAssistant, settings: dict[str, Any]) -> str | N
         await client.async_get_state()
     except LocalApiError as err:
         _LOGGER.warning(
-            "the controller accepted the login but gives no data: %s",
+            "the controller answers but gives no data: %s",
             describe_error(err),
         )
-        return "local_no_data"
+        # the login was not accepted either: the credentials are the likely cause
+        return "local_no_data" if client.login_accepted else "cannot_connect_local"
     return None
 
 
 def _suggested(value: Any) -> dict[str, Any]:
-    """Pre-fill a gas box with the saved value; empty when it is not set."""
+    """Pre-fill a number box with the saved value; empty when it is not set."""
     try:
         number = float(value or 0)
     except (TypeError, ValueError):
@@ -489,6 +499,7 @@ class MhOptionsFlow(OptionsFlow):
                         CONF_GAS_RATE: float(user_input.get(CONF_GAS_RATE) or 0),
                         CONF_GAS_RATE_MIN: gas_min,
                         CONF_GAS_RATE_MAX: gas_max,
+                        CONF_ROOM_TARGET: float(user_input.get(CONF_ROOM_TARGET) or 0),
                     }
                 )
                 if has_cloud:
@@ -568,6 +579,10 @@ class MhOptionsFlow(OptionsFlow):
                     CONF_GAS_RATE_MAX,
                     description=_suggested(current.get(CONF_GAS_RATE_MAX)),
                 ): _gas_flow(flow),
+                vol.Optional(
+                    CONF_ROOM_TARGET,
+                    description=_suggested(current.get(CONF_ROOM_TARGET)),
+                ): _room_temperature(),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -59,6 +59,7 @@ def mock_obj(aioclient_mock, obj, cloud=None):
     aioclient_mock.post(f"{BASE}/api/login", json={"status": True}, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getState", json=LOCAL_STATE, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getObjState", json=obj, headers=JSON)
+    aioclient_mock.post(f"{BASE}/api/getSensors", json=[], headers=JSON)
     aioclient_mock.post(f"{BASE}/api/setObjState", json={"status": 1}, headers=JSON)
     if cloud is not None:
         aioclient_mock.post(CLOUD, json=cloud)
@@ -119,7 +120,9 @@ def test_local_flags_curves_and_modes():
     local = data["_local"]
     assert local["env_controlled"] == {69: False, 70: False, 47: True, 48: True, 46: True}
     assert local["env_curves"] == {46: 3}
-    assert local["curves"] == [{"i": i, "n": f"Кривая № {i}"} for i in (1, 2, 3)]
+    assert local["curves"] == [
+        {"i": i, "n": f"Кривая № {i}", "d": [[-30, 50 + i], [20, 20]]} for i in (1, 2, 3)
+    ]
     assert local["eng_modes"] == {71: -1}
     assert local["eng_valves"] == [71]
     assert data["engs"][0]["mode"] == -1

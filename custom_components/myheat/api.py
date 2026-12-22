@@ -1,6 +1,7 @@
 """Sample API Client."""
 
 import asyncio
+from collections.abc import Callable
 import logging
 from typing import Any, Union
 
@@ -44,6 +45,12 @@ HEADERS = {
 }
 
 RPC_ENDPOINT = "https://my.myheat.net/api/request/"
+
+# What a write changes, for MhApiClient.on_write
+WRITE_GOAL = "goal"
+WRITE_CURVE = "curve"
+WRITE_ENG = "eng"
+WRITE_MODE = "mode"
 
 RPC_SCHEMA = vol.Schema(
     {
@@ -179,6 +186,8 @@ class MhApiClient:
         self._local_only = bool(local_only)
         # inside a streak of failed cloud requests: log only the first one
         self._failing = False
+        # called after an accepted write: (kind, obj_id, value, change_mode)
+        self.on_write: Callable[[str, int, Any, bool], None] | None = None
         if local_only and local_client is None:
             raise ValueError("local_only=True requires a local_client")
 
@@ -254,6 +263,13 @@ class MhApiClient:
             )
             await local_call()
 
+    def _written(
+        self, kind: str, obj_id: int, value: Any, change_mode: bool, device_id: int | None
+    ) -> None:
+        if self.on_write is None or device_id not in (None, self._device_id):
+            return  # another controller of the account: not ours to check
+        self.on_write(kind, obj_id, value, bool(change_mode))
+
     async def async_set_env_goal(
         self,
         *,
@@ -277,6 +293,7 @@ class MhApiClient:
                 else None
             ),
         )
+        self._written(WRITE_GOAL, obj_id, goal, change_mode, device_id)
 
     async def async_set_env_curve(
         self,
@@ -301,6 +318,7 @@ class MhApiClient:
                 else None
             ),
         )
+        self._written(WRITE_CURVE, obj_id, curve, change_mode, device_id)
 
     async def async_set_eng_goal(
         self,
@@ -325,6 +343,7 @@ class MhApiClient:
                 else None
             ),
         )
+        self._written(WRITE_ENG, obj_id, goal, change_mode, device_id)
 
     async def async_set_heating_mode(
         self,
@@ -356,6 +375,7 @@ class MhApiClient:
                 else None
             ),
         )
+        self._written(WRITE_MODE, 0, (mode_id, schedule_id), True, device_id)
 
     async def async_set_security_mode(
         self,

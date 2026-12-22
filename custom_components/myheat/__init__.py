@@ -41,8 +41,10 @@ from homeassistant.helpers import entity_registry as er
 from .const import CONF_NAME, DEFAULT_NAME, MANUFACTURER, VERSION
 from .coordinator import MhConfigEntry, MhDataUpdateCoordinator
 from .entity import stable_device_key
+from .inputs import MhInputsCoordinator
 from .local_api import MhLocalApiClient, describe_error
 from .services import async_setup_services
+from .writes import MhWriteCheck
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -110,6 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MhConfigEntry):
     )
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    entry.async_on_unload(coordinator.issues.clear)
 
     if local_client is not None:
         burner = MhBurnerCoordinator(
@@ -123,6 +126,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: MhConfigEntry):
         # the whole integration (in hybrid mode the cloud still works).
         await burner.async_refresh()
         coordinator.burner = burner
+
+        # Every accepted command is compared with what the controller has later.
+        write_check = MhWriteCheck(hass, entry, burner)
+        cloud_client.on_write = write_check.expect
+        entry.async_on_unload(burner.async_add_listener(write_check.check))
+
+        inputs = MhInputsCoordinator(hass, entry, local_client)
+        if burner.last_update_success:  # else it would only wait for a timeout
+            await inputs.async_refresh()
+        coordinator.inputs = inputs
 
     # The platforms start in parallel. A zone or equipment device that links
     # to the controller's device (via_device) before that device exists loses

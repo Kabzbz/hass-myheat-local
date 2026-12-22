@@ -57,7 +57,9 @@ class MhEntity(CoordinatorEntity[MhDataUpdateCoordinator]):
         # Получаем данные из координатора для дополнительной информации
         data = self.coordinator.data if self.coordinator.data else {}
 
-        info = DeviceInfo(
+        # All fields go into one DeviceInfo(...) call: HA 2026.12 made DeviceInfo
+        # a dataclass and deprecates setting its items like a dict (2027.12).
+        info: dict = dict(
             identifiers={self._mh_identifiers},
             name=name,
             model=VERSION,
@@ -91,7 +93,7 @@ class MhEntity(CoordinatorEntity[MhDataUpdateCoordinator]):
                 # passing it makes device registration fail.
                 info["via_device"] = self._mh_via_device
 
-        return info
+        return DeviceInfo(**info)
 
     @property
     def _mh_dev_name_suffix(self) -> str:

@@ -105,6 +105,7 @@ def mock_local(aioclient_mock, heater_flags=None):
     aioclient_mock.post(f"{BASE}/api/login", json={"status": True}, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getState", json=LOCAL_STATE, headers=JSON)
     aioclient_mock.post(f"{BASE}/api/getObjState", json=obj, headers=JSON)
+    aioclient_mock.post(f"{BASE}/api/getSensors", json=[], headers=JSON)
 
 
 def local_data(**overrides):
